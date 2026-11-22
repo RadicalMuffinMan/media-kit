@@ -15,6 +15,7 @@
 D3D11SurfaceManager::D3D11SurfaceManager(int32_t width, int32_t height)
     : width_(width), height_(height) {
   const D3D_FEATURE_LEVEL feature_levels[] = {
+      D3D_FEATURE_LEVEL_11_1,
       D3D_FEATURE_LEVEL_11_0,
       D3D_FEATURE_LEVEL_10_1,
       D3D_FEATURE_LEVEL_10_0,
@@ -28,6 +29,10 @@ D3D11SurfaceManager::D3D11SurfaceManager(int32_t width, int32_t height)
       &device_, nullptr, &device_context_);
   if (FAILED(hr)) {
     throw std::runtime_error("Unable to create Windows Direct3D device.");
+  }
+  Microsoft::WRL::ComPtr<IDXGIDevice> dxgi_device;
+  if (SUCCEEDED(device_.As(&dxgi_device))) {
+    dxgi_device->SetGPUThreadPriority(5);  // Must be in interval [-7, 7].
   }
   CreateTextures(width_, height_, internal_texture_, texture_, handle_);
   mutex_ = ::CreateMutex(NULL, FALSE, NULL);

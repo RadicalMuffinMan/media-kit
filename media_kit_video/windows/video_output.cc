@@ -180,6 +180,7 @@ VideoOutput::~VideoOutput() {
             // pool. This will ensure synchronized EGL or ANGLE usage & won't
             // conflict with |Render| or |CheckAndResize| of other
             // |VideoOutput|s.
+            d3d11_surface_manager_ = nullptr;
             surface_manager_.reset(nullptr);
             promise.set_value();
           });
