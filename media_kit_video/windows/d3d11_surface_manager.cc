@@ -30,10 +30,6 @@ D3D11SurfaceManager::D3D11SurfaceManager(int32_t width, int32_t height)
   if (FAILED(hr)) {
     throw std::runtime_error("Unable to create Windows Direct3D device.");
   }
-  Microsoft::WRL::ComPtr<IDXGIDevice> dxgi_device;
-  if (SUCCEEDED(device_.As(&dxgi_device))) {
-    dxgi_device->SetGPUThreadPriority(5);  // Must be in interval [-7, 7].
-  }
   CreateTextures(width_, height_, internal_texture_, texture_, handle_);
   mutex_ = ::CreateMutex(NULL, FALSE, NULL);
 }
@@ -92,7 +88,7 @@ void D3D11SurfaceManager::CreateTextures(
   desc.Usage = D3D11_USAGE_DEFAULT;
   desc.BindFlags = D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE;
   // libmpv draws into |internal_texture|, & |Read| copies each frame to the
-  // shared |texture|, so Flutter never reads a frame that is half drawn.
+  // shared |texture|, so libmpv never draws into the texture Flutter reads.
   auto hr = device_->CreateTexture2D(&desc, nullptr, &internal_texture);
   if (FAILED(hr)) {
     throw std::runtime_error("Unable to create Direct3D texture.");
