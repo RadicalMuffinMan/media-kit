@@ -369,12 +369,12 @@ void VideoOutput::Resize(int64_t required_width, int64_t required_height) {
         std::make_unique<flutter::TextureVariant>(flutter::GpuSurfaceTexture(
             kFlutterDesktopGpuSurfaceTypeDxgiSharedHandle, [&](auto, auto) {
               std::lock_guard<std::mutex> lock(textures_mutex_);
-              if (texture_id_) {
-                surface_manager_->Read();
-                return textures_.at(texture_id_).get();
-              } else {
+              auto it = textures_.find(texture_id_);
+              if (it == textures_.end()) {
                 return (FlutterDesktopGpuSurfaceDescriptor*)nullptr;
               }
+              surface_manager_->Read();
+              return it->second.get();
             }));
     // Register new texture.
     texture_id_ =
@@ -399,11 +399,11 @@ void VideoOutput::Resize(int64_t required_width, int64_t required_height) {
     auto texture_variant = std::make_unique<flutter::TextureVariant>(
         flutter::PixelBufferTexture([&](auto, auto) {
           std::lock_guard<std::mutex> lock(textures_mutex_);
-          if (texture_id_) {
-            return pixel_buffer_textures_.at(texture_id_).get();
-          } else {
+          auto it = pixel_buffer_textures_.find(texture_id_);
+          if (it == pixel_buffer_textures_.end()) {
             return (FlutterDesktopPixelBuffer*)nullptr;
           }
+          return it->second.get();
         }));
     // Register new texture.
     texture_id_ =
