@@ -15,6 +15,8 @@ static const gchar* const kSurfaceKeys[] = {"target-trc", "target-prim",
                                             "target-peak", "dither-depth"};
 #define SURFACE_KEY_COUNT G_N_ELEMENTS(kSurfaceKeys)
 
+struct SwitchRef;
+
 struct _SurfaceSwitch {
   FlView* view;
   gint64 handle;
@@ -25,6 +27,8 @@ struct _SurfaceSwitch {
   // or by a thread of its own (fallback).
   gboolean shared;
   SurfaceThread* thread;
+  // What the thread's notices carry, freed once it has stopped.
+  SwitchRef* thread_ref;
   gboolean leaving;
 
   // The switch waiting for an answer from a render thread.
@@ -95,10 +99,10 @@ static void surface_switch_answer(SurfaceSwitch* self, gboolean ok) {
 }
 
 // Carries the switch through the main loop, unless it is freed meanwhile.
-typedef struct {
+struct SwitchRef {
   SurfaceSwitch* self;
   std::shared_ptr<bool> alive;
-} SwitchRef;
+};
 
 static SwitchRef* surface_switch_ref(SurfaceSwitch* self) {
   return new SwitchRef{self, self->alive};
@@ -159,21 +163,28 @@ static void surface_switch_resume_vo(SurfaceSwitch* self) {
   g_clear_pointer(&self->sid, mpv_free);
 }
 
+static void surface_switch_stop_thread(SurfaceSwitch* self) {
+  surface_thread_stop(self->thread);
+  self->thread = NULL;
+  delete self->thread_ref;
+  self->thread_ref = NULL;
+}
+
 // Back to the texture. The thread puts mpv's options back as it stops.
 static void surface_switch_drop_thread(SurfaceSwitch* self) {
   mpv_set_property_string((mpv_handle*)self->handle, "vo", "null");
-  surface_thread_stop(self->thread);
-  self->thread = NULL;
+  surface_switch_stop_thread(self);
   surface_output_free(self->surface);
   self->surface = NULL;
   surface_switch_set_underlay(self, FALSE);
   self->host.build_texture(self->handle, self->host.data);
 }
 
+// mpv's render context is up on the surface: `vo` goes back on, and the switch
+// waits for the first frame mpv shows there.
 static void on_thread_started(gboolean ok, gpointer data) {
   auto* ref = static_cast<SwitchRef*>(data);
   SurfaceSwitch* self = *ref->alive ? ref->self : NULL;
-  delete ref;
   if (self == NULL || self->thread == NULL) {
     return;
   }
@@ -182,7 +193,30 @@ static void on_thread_started(gboolean ok, gpointer data) {
     surface_switch_drop_thread(self);
   }
   surface_switch_resume_vo(self);
+  if (!ok) {
+    surface_switch_answer(self, FALSE);
+  }
+}
+
+// Until now Flutter's opaque background covered the surface, empty while mpv
+// brought its video output up again.
+static void on_thread_framed(gboolean ok, gpointer data) {
+  auto* ref = static_cast<SwitchRef*>(data);
+  SurfaceSwitch* self = *ref->alive ? ref->self : NULL;
+  if (self == NULL || self->thread == NULL) {
+    return;
+  }
+  surface_switch_set_underlay(self, TRUE);
   surface_switch_answer(self, ok);
+}
+
+static void on_texture_back(gboolean ok, gpointer data) {
+  auto* ref = static_cast<SwitchRef*>(data);
+  SurfaceSwitch* self = *ref->alive ? ref->self : NULL;
+  delete ref;
+  if (self != NULL) {
+    surface_switch_answer(self, TRUE);
+  }
 }
 
 static gboolean surface_switch_enter_thread(SurfaceSwitch* self) {
@@ -197,18 +231,27 @@ static gboolean surface_switch_enter_thread(SurfaceSwitch* self) {
   // `vo` off so nothing renders in between.
   mpv_set_property_string(mpv, "vo", "null");
   self->host.drop_texture(self->handle, self->host.data);
-  surface_switch_set_underlay(self, TRUE);
+  self->thread_ref = surface_switch_ref(self);
   self->thread = surface_thread_start(self->surface, mpv, on_thread_started,
-                                      surface_switch_ref(self));
+                                      on_thread_framed, self->thread_ref);
   return TRUE;
 }
 
+// Answered once the new texture has a frame, which also takes mpv bringing
+// its video output up again.
 static void surface_switch_leave_thread(SurfaceSwitch* self) {
   mpv_handle* mpv = (mpv_handle*)self->handle;
   self->vo = mpv_get_property_string(mpv, "vo");
   self->sid = mpv_get_property_string(mpv, "sid");
   surface_switch_drop_thread(self);
   surface_switch_resume_vo(self);
+  VideoOutput* texture = self->host.texture(self->handle, self->host.data);
+  if (texture == NULL) {
+    surface_switch_answer(self, TRUE);
+    return;
+  }
+  video_output_notify_first_frame(texture, on_texture_back,
+                                  surface_switch_ref(self));
 }
 
 // --- API --------------------------------------------------------------------------
@@ -229,7 +272,7 @@ void surface_switch_free(SurfaceSwitch* self) {
   if (self->thread != NULL) {
     // Runs before the core is destroyed; its render context goes first.
     mpv_set_property_string((mpv_handle*)self->handle, "vo", "null");
-    surface_thread_stop(self->thread);
+    surface_switch_stop_thread(self);
   } else if (self->surface != NULL) {
     // The texture's render thread draws into the surface: it stops, and lets
     // go of the surface, with the texture output.
@@ -258,19 +301,17 @@ void surface_switch_set(SurfaceSwitch* self,
     return;
   }
   if (!on) {
+    // Answered once the texture has a frame.
+    self->pending = result;
+    self->pending_context = context;
     if (self->shared) {
-      // Answered once the texture has a frame and the surface is gone.
-      self->pending = result;
-      self->pending_context = context;
       surface_switch_leave_shared(self);
     } else {
       surface_switch_leave_thread(self);
-      result(TRUE, context);
     }
     return;
   }
-  // Answered once the surface has a frame (shared) or mpv's render context is
-  // up on it (fallback).
+  // Answered once the surface has a frame.
   self->pending = result;
   self->pending_context = context;
   VideoOutput* texture = self->host.texture(self->handle, self->host.data);

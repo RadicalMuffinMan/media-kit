@@ -116,9 +116,15 @@ struct VideoSurface {
   bool info_done = false;
   bool preferred_changed = false;
 
-  // Main thread only.
+  // Main thread only. The geometry the app gave, in physical pixels relative
+  // to the view, kept to place the subsurface again when the view moves in
+  // the window (decorations going away on fullscreen).
   int position_x = INT32_MIN;
   int position_y = INT32_MIN;
+  bool has_geometry = false;
+  int geometry_x = 0;
+  int geometry_y = 0;
+  gulong allocate_handler = 0;
   // Lets notices posted to the main loop find out the output is gone.
   std::shared_ptr<Owner> owner;
   // Wakes whichever thread renders into the surface when something changed.
@@ -526,19 +532,39 @@ VideoSurface* CreateSurface(FlView* view) {
 // Geometry arrives in physical pixels relative to the Flutter view, as on
 // Windows. The subsurface is placed in the window surface's logical
 // coordinates, past the client-side decorations GTK draws.
-void SetGeometry(VideoSurface* s, int x, int y, int width, int height) {
+bool PlaceSubsurface(VideoSurface* s) {
   const int scale = MAX(gtk_widget_get_scale_factor(s->view), 1);
   gint view_x = 0, view_y = 0;
   gtk_widget_translate_coordinates(s->view, s->window, 0, 0, &view_x, &view_y);
-  const int position_x = view_x + x / scale;
-  const int position_y = view_y + y / scale;
-  if (position_x != s->position_x || position_y != s->position_y) {
-    s->position_x = position_x;
-    s->position_y = position_y;
-    wl_subsurface_set_position(s->subsurface, position_x, position_y);
-    // The position applies with the window surface's next commit.
-    gtk_widget_queue_draw(s->view);
+  const int position_x = view_x + s->geometry_x / scale;
+  const int position_y = view_y + s->geometry_y / scale;
+  if (position_x == s->position_x && position_y == s->position_y) {
+    return false;
   }
+  s->position_x = position_x;
+  s->position_y = position_y;
+  wl_subsurface_set_position(s->subsurface, position_x, position_y);
+  // The position applies with the window surface's next commit.
+  gtk_widget_queue_draw(s->view);
+  return true;
+}
+
+void OnViewAllocated(GtkWidget*, GdkRectangle*, gpointer data) {
+  auto* s = static_cast<VideoSurface*>(data);
+  if (s->has_geometry && PlaceSubsurface(s)) {
+    g_message("media_kit: SurfaceOutput: view moved, at %d,%d", s->position_x,
+              s->position_y);
+  }
+}
+
+void SetGeometry(VideoSurface* s, int x, int y, int width, int height) {
+  const int scale = MAX(gtk_widget_get_scale_factor(s->view), 1);
+  s->has_geometry = true;
+  s->geometry_x = x;
+  s->geometry_y = y;
+  PlaceSubsurface(s);
+  const int position_x = s->position_x;
+  const int position_y = s->position_y;
   g_message("media_kit: SurfaceOutput: geometry %d,%d %dx%d px, scale %d, at %d,%d", x, y,
             width, height, scale, position_x, position_y);
   std::lock_guard<std::mutex> lock(s->mutex);
@@ -731,12 +757,15 @@ SurfaceOutput* surface_output_new(FlView* view) {
   VideoSurface* s = CreateSurface(view);
   if (s == nullptr) return nullptr;
   s->owner = std::make_shared<Owner>();
+  s->allocate_handler = g_signal_connect(s->view, "size-allocate",
+                                         G_CALLBACK(OnViewAllocated), s);
   return new SurfaceOutput{s};
 }
 
 void surface_output_free(SurfaceOutput* self) {
   VideoSurface* s = self->surface;
   s->owner->alive = false;
+  g_signal_handler_disconnect(s->view, s->allocate_handler);
   if (s->client != nullptr) mpv_destroy(s->client);
   if (s->feedback) wp_color_management_surface_feedback_v1_destroy(s->feedback);
   if (s->color_surface) wp_color_management_surface_v1_destroy(s->color_surface);

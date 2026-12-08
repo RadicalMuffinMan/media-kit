@@ -15,6 +15,8 @@
 #include <gdk/gdkwayland.h>
 #include <gdk/gdkx.h>
 
+#include <utility>
+
 struct _VideoOutput {
   GObject parent_instance;
   TextureGL* texture_gl;
@@ -542,6 +544,25 @@ void video_output_set_surface(VideoOutput* self,
                               SurfaceOutputResultCallback done,
                               gpointer data) {
   texture_gl_set_surface(self->texture_gl, surface, done, data);
+}
+
+void video_output_notify_first_frame(VideoOutput* self,
+                                     SurfaceOutputResultCallback done,
+                                     gpointer data) {
+  if (self->texture_gl != NULL) {
+    texture_gl_notify_first_frame(self->texture_gl, done, data);
+    return;
+  }
+  // The software path: nothing to wait for.
+  using Notice = std::pair<SurfaceOutputResultCallback, gpointer>;
+  g_idle_add(
+      [](gpointer pair) -> gboolean {
+        auto* notice = static_cast<Notice*>(pair);
+        notice->first(TRUE, notice->second);
+        delete notice;
+        return G_SOURCE_REMOVE;
+      },
+      new Notice(done, data));
 }
 
 EGLDisplay video_output_get_egl_display(VideoOutput* self) {

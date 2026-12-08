@@ -20,11 +20,13 @@ namespace {
 struct Owner {
   bool alive = true;
   SurfaceOutputResultCallback started = nullptr;
+  SurfaceOutputResultCallback framed = nullptr;
   gpointer data = nullptr;
 };
 
 struct StartedNotice {
   std::shared_ptr<Owner> owner;
+  bool framed;
   bool ok;
 };
 
@@ -69,17 +71,20 @@ static void surface_thread_wake(gpointer data) {
   g_mutex_unlock(&self->lock);
 }
 
-static void surface_thread_post_started(SurfaceThread* self, gboolean ok) {
+static void surface_thread_post(SurfaceThread* self, bool framed, gboolean ok) {
   g_idle_add(
       [](gpointer data) -> gboolean {
         auto* notice = static_cast<StartedNotice*>(data);
-        if (notice->owner->alive && notice->owner->started != nullptr) {
-          notice->owner->started(notice->ok, notice->owner->data);
+        Owner* owner = notice->owner.get();
+        SurfaceOutputResultCallback callback =
+            notice->framed ? owner->framed : owner->started;
+        if (owner->alive && callback != nullptr) {
+          callback(notice->ok, owner->data);
         }
         delete notice;
         return G_SOURCE_REMOVE;
       },
-      new StartedNotice{self->owner, ok != FALSE});
+      new StartedNotice{self->owner, framed, ok != FALSE});
 }
 
 static gpointer surface_thread_run(gpointer data) {
@@ -117,8 +122,11 @@ static gpointer surface_thread_run(gpointer data) {
   if (render != nullptr) {
     mpv_render_context_set_update_callback(render, surface_thread_wake, self);
   }
-  surface_thread_post_started(self, render != nullptr);
+  surface_thread_post(self, false, render != nullptr);
 
+  // A new render context has no frame until mpv brings its video output up
+  // again, which takes a keyframe: the switch is answered once one is shown.
+  bool framed = false;
   while (render != nullptr) {
     g_mutex_lock(&self->lock);
     // The timeout keeps the compositor's events taken while paused: an output
@@ -136,6 +144,11 @@ static gpointer surface_thread_run(gpointer data) {
     const gboolean new_frame = (flags & MPV_RENDER_UPDATE_FRAME) != 0;
     gint width = 0, height = 0;
     if (!surface_output_prepare(self->surface, new_frame, &width, &height)) {
+      if (new_frame && !framed) {
+        // Hidden: mpv has its frame, just not drawn.
+        framed = true;
+        surface_thread_post(self, true, TRUE);
+      }
       if (new_frame) {
         // Hidden: taken without drawing, or mpv holds it and stalls.
         int skip = 1;
@@ -158,6 +171,10 @@ static gpointer surface_thread_run(gpointer data) {
     mpv_render_context_render(render, render_params);
     if (surface_output_swap(self->surface)) {
       mpv_render_context_report_swap(render);
+      if (new_frame && !framed) {
+        framed = true;
+        surface_thread_post(self, true, TRUE);
+      }
     }
   }
 
@@ -182,12 +199,14 @@ static gpointer surface_thread_run(gpointer data) {
 SurfaceThread* surface_thread_start(SurfaceOutput* surface,
                                     mpv_handle* handle,
                                     SurfaceOutputResultCallback started,
+                                    SurfaceOutputResultCallback framed,
                                     gpointer data) {
   auto* self = new SurfaceThread();
   self->surface = surface;
   self->mpv = handle;
   self->owner = std::make_shared<Owner>();
   self->owner->started = started;
+  self->owner->framed = framed;
   self->owner->data = data;
   g_mutex_init(&self->lock);
   g_cond_init(&self->cond);

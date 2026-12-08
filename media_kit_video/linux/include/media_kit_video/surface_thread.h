@@ -16,10 +16,13 @@
 typedef struct _SurfaceThread SurfaceThread;
 
 // |started| comes on the main thread with whether mpv's render context was
-// created. The thread runs until |surface_thread_stop| either way.
+// created, and after it |framed|, once mpv's first frame is on the surface (or
+// at once while the surface is hidden). The thread runs until
+// |surface_thread_stop| either way.
 SurfaceThread* surface_thread_start(SurfaceOutput* surface,
                                     mpv_handle* handle,
                                     SurfaceOutputResultCallback started,
+                                    SurfaceOutputResultCallback framed,
                                     gpointer data);
 
 // Unbinds the surface and frees mpv's render context. `vo` must be off it, or

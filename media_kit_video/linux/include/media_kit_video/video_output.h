@@ -111,6 +111,11 @@ void video_output_set_surface(VideoOutput* self,
                               SurfaceOutputResultCallback done,
                               gpointer data);
 
+// Calls |done| on the main thread once the texture has a frame for Flutter.
+void video_output_notify_first_frame(VideoOutput* self,
+                                     SurfaceOutputResultCallback done,
+                                     gpointer data);
+
 GdkGLContext* video_output_get_gdk_gl_context(VideoOutput* self);
 
 EGLDisplay video_output_get_egl_display(VideoOutput* self);

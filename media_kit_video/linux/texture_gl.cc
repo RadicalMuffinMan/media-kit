@@ -103,6 +103,10 @@ struct _TextureGL {
   SurfaceOutputResultCallback leaving_done;
   gpointer leaving_data;
   gint64 leaving_unmap_at; /* 0 until the texture has a frame. */
+  gint offered_video; /* Set once a frame of video went to Flutter. */
+  /* Answered once a frame of video is offered to Flutter. Under |lock|. */
+  SurfaceOutputResultCallback offered_done;
+  gpointer offered_data;
   gboolean reports_swaps;  /* mpv has had a swap reported. */
 };
 
@@ -488,6 +492,10 @@ static gpointer texture_gl_render_thread(gpointer data) {
   const gboolean surface_capable =
       video_output_supports_shared_surface(video_output);
 
+  // Whether mpv has handed over a frame of video yet: until then a render
+  // draws a blank one.
+  gboolean has_video_frame = FALSE;
+
   while (TRUE) {
     g_mutex_lock(&self->lock);
     while (!self->render_requested && !self->quit) {
@@ -530,7 +538,9 @@ static gpointer texture_gl_render_thread(gpointer data) {
     texture_gl_wait_fence(self, &release_fence);
     texture_gl_destroy_fence(self, &stale_ready_fence);
 
-    mpv_render_context_update(render_context);
+    if (mpv_render_context_update(render_context) & MPV_RENDER_UPDATE_FRAME) {
+      has_video_frame = TRUE;
+    }
 
     gint width = 0;
     gint height = 0;
@@ -593,6 +603,16 @@ static gpointer texture_gl_render_thread(gpointer data) {
       break;
     }
     g_atomic_int_set(&self->rendered_once, 1);
+    if (has_video_frame) {
+      g_atomic_int_set(&self->offered_video, 1);
+      g_mutex_lock(&self->lock);
+      SurfaceOutputResultCallback offered = self->offered_done;
+      gpointer offered_data = self->offered_data;
+      self->offered_done = NULL;
+      self->offered_data = NULL;
+      g_mutex_unlock(&self->lock);
+      texture_gl_post_surface_notice(offered, offered_data, TRUE);
+    }
     if (width != reported_width || height != reported_height) {
       reported_width = width;
       reported_height = height;
@@ -603,6 +623,13 @@ static gpointer texture_gl_render_thread(gpointer data) {
   }
 
   texture_gl_surface_stop(self, context);
+  g_mutex_lock(&self->lock);
+  SurfaceOutputResultCallback never_offered = self->offered_done;
+  gpointer never_offered_data = self->offered_data;
+  self->offered_done = NULL;
+  self->offered_data = NULL;
+  g_mutex_unlock(&self->lock);
+  texture_gl_post_surface_notice(never_offered, never_offered_data, FALSE);
 
   // Populate can still run until the texture is unregistered. Nothing is left
   // for it to pick up, and the fences are taken out of its reach first.
@@ -676,6 +703,21 @@ static void texture_gl_wake(gpointer data) {
   self->render_requested = TRUE;
   g_cond_signal(&self->cond);
   g_mutex_unlock(&self->lock);
+}
+
+void texture_gl_notify_first_frame(TextureGL* self,
+                                   SurfaceOutputResultCallback done,
+                                   gpointer data) {
+  g_mutex_lock(&self->lock);
+  const gboolean offered = g_atomic_int_get(&self->offered_video);
+  if (!offered) {
+    self->offered_done = done;
+    self->offered_data = data;
+  }
+  g_mutex_unlock(&self->lock);
+  if (offered) {
+    texture_gl_post_surface_notice(done, data, TRUE);
+  }
 }
 
 void texture_gl_set_surface(TextureGL* self,
