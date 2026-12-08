@@ -59,6 +59,12 @@ static void media_kit_video_plugin_handle_method_call(
     }
     configuration_value.enable_hardware_acceleration =
         configuration_enable_hardware_acceleration;
+    FlValue* surface_output =
+        fl_value_lookup_string(configuration, "surfaceOutput");
+    configuration_value.enable_surface_output =
+        surface_output != NULL &&
+        fl_value_get_type(surface_output) == FL_VALUE_TYPE_BOOL &&
+        fl_value_get_bool(surface_output);
 
     typedef struct _VideoOutputTextureUpdateCallbackData {
       FlMethodChannel* channel;
@@ -134,6 +140,62 @@ static void media_kit_video_plugin_handle_method_call(
     FlValue* result = fl_value_new_null();
     response = FL_METHOD_RESPONSE(fl_method_success_response_new(result));
 
+  } else if (g_strcmp0(method, "VideoOutputManager.SetSurfaceOutput") == 0) {
+    FlValue* arguments = fl_method_call_get_args(method_call);
+    gint64 handle_value = g_ascii_strtoll(
+        fl_value_get_string(fl_value_lookup_string(arguments, "handle")), NULL,
+        10);
+    const gboolean enabled =
+        fl_value_get_bool(fl_value_lookup_string(arguments, "enabled"));
+    // Answered once mpv's render context is up on the surface, or not.
+    video_output_manager_set_surface_output(
+        self->video_output_manager, handle_value, enabled,
+        [](gboolean ok, gpointer context) {
+          FlMethodCall* call = FL_METHOD_CALL(context);
+          g_autoptr(FlValue) result = fl_value_new_bool(ok);
+          g_autoptr(FlMethodResponse) response =
+              FL_METHOD_RESPONSE(fl_method_success_response_new(result));
+          fl_method_call_respond(call, response, nullptr);
+          g_object_unref(call);
+        },
+        g_object_ref(method_call));
+    return;
+  } else if (g_strcmp0(method, "VideoOutputManager.SetSurfaceGeometry") == 0) {
+    FlValue* arguments = fl_method_call_get_args(method_call);
+    gint64 handle_value = g_ascii_strtoll(
+        fl_value_get_string(fl_value_lookup_string(arguments, "handle")), NULL,
+        10);
+    video_output_manager_set_surface_geometry(
+        self->video_output_manager, handle_value,
+        fl_value_get_int(fl_value_lookup_string(arguments, "x")),
+        fl_value_get_int(fl_value_lookup_string(arguments, "y")),
+        fl_value_get_int(fl_value_lookup_string(arguments, "width")),
+        fl_value_get_int(fl_value_lookup_string(arguments, "height")));
+    response = FL_METHOD_RESPONSE(
+        fl_method_success_response_new(fl_value_new_null()));
+  } else if (g_strcmp0(method, "VideoOutputManager.SetSurfaceVisible") == 0) {
+    FlValue* arguments = fl_method_call_get_args(method_call);
+    gint64 handle_value = g_ascii_strtoll(
+        fl_value_get_string(fl_value_lookup_string(arguments, "handle")), NULL,
+        10);
+    video_output_manager_set_surface_visible(
+        self->video_output_manager, handle_value,
+        fl_value_get_bool(fl_value_lookup_string(arguments, "visible")));
+    response = FL_METHOD_RESPONSE(
+        fl_method_success_response_new(fl_value_new_null()));
+  } else if (g_strcmp0(method, "VideoOutputManager.RetargetSurface") == 0) {
+    FlValue* arguments = fl_method_call_get_args(method_call);
+    gint64 handle_value = g_ascii_strtoll(
+        fl_value_get_string(fl_value_lookup_string(arguments, "handle")), NULL,
+        10);
+    video_output_manager_retarget_surface(self->video_output_manager,
+                                          handle_value);
+    response = FL_METHOD_RESPONSE(
+        fl_method_success_response_new(fl_value_new_null()));
+  } else if (g_strcmp0(method, "VideoOutputManager.SurfaceSupported") == 0) {
+    response = FL_METHOD_RESPONSE(fl_method_success_response_new(
+        fl_value_new_bool(video_output_manager_surface_supported(
+            self->video_output_manager))));
   } else if (g_strcmp0(method, "Utils.EnterNativeFullscreen") == 0) {
     utils_enter_native_fullscreen(
         gtk_widget_get_toplevel(GTK_WIDGET(self->view)));
@@ -187,6 +249,18 @@ static MediaKitVideoPlugin* media_kit_video_plugin_new(
   self->view = view;
   self->video_output_manager =
       video_output_manager_new(texture_registrar, view);
+  video_output_manager_set_surface_listener(
+      self->video_output_manager,
+      [](gint64 handle, gboolean hdr, guint32 peak, gpointer context) {
+        FlMethodChannel* channel = FL_METHOD_CHANNEL(context);
+        g_autoptr(FlValue) args = fl_value_new_map();
+        fl_value_set_string_take(args, "handle", fl_value_new_int(handle));
+        fl_value_set_string_take(args, "hdr", fl_value_new_bool(hdr));
+        fl_value_set_string_take(args, "peak", fl_value_new_int(peak));
+        fl_method_channel_invoke_method(channel, "VideoOutput.SurfaceOutput",
+                                        args, NULL, NULL, NULL);
+      },
+      self->channel);
   return self;
 }
 

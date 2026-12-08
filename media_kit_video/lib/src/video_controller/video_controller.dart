@@ -68,6 +68,10 @@ class VideoController {
   /// [Rect] of the video output, received from the native implementation.
   final ValueNotifier<Rect?> rect = ValueNotifier<Rect?>(null);
 
+  /// Linux only: whether the surface output carries HDR, as it settled against
+  /// the compositor. Null while the video is on the texture.
+  final ValueNotifier<bool?> surfaceHdr = ValueNotifier<bool?>(null);
+
   /// {@macro video_controller}
   VideoController(
     this.player, {
@@ -120,6 +124,13 @@ class VideoController {
             controller.id.removeListener(fn0);
             controller.rect.removeListener(fn1);
           });
+          if (controller is NativeVideoController) {
+            void fn2() => surfaceHdr.value = controller.surfaceHdr.value;
+            controller.surfaceHdr.addListener(fn2);
+            player.platform?.release.add(() async {
+              controller.surfaceHdr.removeListener(fn2);
+            });
+          }
         } else {
           platform.completeError(
             UnimplementedError(
@@ -160,5 +171,45 @@ class VideoController {
   Future<void> get waitUntilFirstFrameRendered async {
     final instance = await platform.future;
     return instance.waitUntilFirstFrameRendered;
+  }
+
+  /// Linux only: whether a surface output can be set up, i.e. the app runs on
+  /// Wayland and the compositor has subsurfaces. False elsewhere.
+  static Future<bool> surfaceOutputSupported() =>
+      NativeVideoController.surfaceOutputSupported();
+
+  /// Linux only: moves the video between Flutter's texture and a Wayland
+  /// subsurface below the view, which can carry HDR ([surfaceHdr]). The view
+  /// has to be see through where the video goes, and there is no texture
+  /// while it's on. Needs [VideoControllerConfiguration.surfaceOutput].
+  /// Answers once the target has a frame; false when the surface could not be
+  /// set up, and the texture stays.
+  Future<bool> setSurfaceOutput(bool enabled) async {
+    final instance = await platform.future;
+    if (instance is! NativeVideoController) return false;
+    return instance.setSurfaceOutput(enabled);
+  }
+
+  /// Linux only: where the surface output goes, in physical pixels relative
+  /// to the Flutter view. Can be set before the surface output is on.
+  Future<void> setSurfaceGeometry(Rect rect) async {
+    final instance = await platform.future;
+    if (instance is! NativeVideoController) return;
+    return instance.setSurfaceGeometry(rect);
+  }
+
+  /// Linux only: shows or hides the surface output, which keeps playing.
+  Future<void> setSurfaceVisible(bool visible) async {
+    final instance = await platform.future;
+    if (instance is! NativeVideoController) return;
+    return instance.setSurfaceVisible(visible);
+  }
+
+  /// Linux only: sets mpv's `target-*` options for the surface again, after
+  /// something (a user mpv.conf) overwrote them.
+  Future<void> retargetSurface() async {
+    final instance = await platform.future;
+    if (instance is! NativeVideoController) return;
+    return instance.retargetSurface();
   }
 }

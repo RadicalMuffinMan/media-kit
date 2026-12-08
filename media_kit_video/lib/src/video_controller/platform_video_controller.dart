@@ -121,6 +121,15 @@ class VideoControllerConfiguration {
   /// * [vo] != gpu : `false`
   final bool? androidAttachSurfaceAfterVideoParameters;
 
+  /// Linux only: whether the video can move to a surface output
+  /// ([VideoController.setSurfaceOutput]), e.g. for HDR. On Wayland
+  /// this makes mpv's EGL context without a config, so the texture's render
+  /// thread can draw into the surface too; without it the texture path stays
+  /// exactly as it was.
+  ///
+  /// Default: `false`
+  final bool surfaceOutput;
+
   /// {@macro video_controller_configuration}
   const VideoControllerConfiguration({
     this.vo,
@@ -130,6 +139,7 @@ class VideoControllerConfiguration {
     this.scale = 1.0,
     this.enableHardwareAcceleration = true,
     this.androidAttachSurfaceAfterVideoParameters,
+    this.surfaceOutput = false,
   });
 
   /// Returns a copy of this class with the given fields replaced by the new values.
@@ -141,6 +151,7 @@ class VideoControllerConfiguration {
     int? height,
     bool? enableHardwareAcceleration,
     bool? androidAttachSurfaceAfterVideoParameters,
+    bool? surfaceOutput,
   }) =>
       VideoControllerConfiguration(
         vo: vo ?? this.vo,
@@ -153,5 +164,6 @@ class VideoControllerConfiguration {
         androidAttachSurfaceAfterVideoParameters:
             androidAttachSurfaceAfterVideoParameters ??
                 this.androidAttachSurfaceAfterVideoParameters,
+        surfaceOutput: surfaceOutput ?? this.surfaceOutput,
       );
 }

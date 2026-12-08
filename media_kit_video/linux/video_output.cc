@@ -39,6 +39,7 @@ struct _VideoOutput {
   gint render_width; /* Guarded by |render_size_lock|. */
   gint render_height;
   gint render_size_pending;
+  gboolean shared_surface; /* mpv's context can also draw into a surface. */
 };
 
 G_DEFINE_TYPE(VideoOutput, video_output, G_TYPE_OBJECT)
@@ -177,6 +178,7 @@ static void video_output_init(VideoOutput* self) {
   self->render_width = 0;
   self->render_height = 0;
   self->render_size_pending = 0;
+  self->shared_surface = FALSE;
   g_mutex_init(&self->mutex);
 }
 
@@ -302,8 +304,32 @@ VideoOutput* video_output_new(FlTextureRegistrar* texture_registrar,
             EGL_NONE,
         };
         
-        self->egl_context = eglCreateContext(self->egl_display, config, 
-                                             EGL_NO_CONTEXT, context_attribs);
+        // Without a config the same context can also draw into a 10-bit
+        // window surface, so the surface output switches by target alone.
+        // Only for an app that asked for the surface output;
+        // MEDIA_KIT_SURFACE_SHARED=0 keeps the configured context even then.
+        self->shared_surface =
+            self->configuration.enable_surface_output &&
+            GDK_IS_WAYLAND_DISPLAY(gdk_display_get_default()) &&
+            epoxy_has_egl_extension(self->egl_display,
+                                    "EGL_KHR_no_config_context") &&
+            g_strcmp0(g_getenv("MEDIA_KIT_SURFACE_SHARED"), "0") != 0;
+        if (self->shared_surface) {
+          self->egl_context =
+              eglCreateContext(self->egl_display, (EGLConfig)0 /* EGL_NO_CONFIG_KHR */,
+                               EGL_NO_CONTEXT, context_attribs);
+          if (self->egl_context == EGL_NO_CONTEXT) {
+            self->shared_surface = FALSE;
+          }
+        }
+        if (!self->shared_surface) {
+          self->egl_context = eglCreateContext(self->egl_display, config,
+                                               EGL_NO_CONTEXT, context_attribs);
+        }
+        if (self->configuration.enable_surface_output) {
+          g_print("media_kit: VideoOutput: %s EGL context.\n",
+                  self->shared_surface ? "Config-less" : "Configured");
+        }
         
         if (self->egl_context != EGL_NO_CONTEXT) {
           // A GLX context that GDK left current on this thread makes Mesa
@@ -501,6 +527,21 @@ void video_output_set_size(VideoOutput* self, gint64 width, gint64 height) {
 
 mpv_render_context* video_output_get_render_context(VideoOutput* self) {
   return self->render_context;
+}
+
+gboolean video_output_supports_shared_surface(VideoOutput* self) {
+  return self->shared_surface && self->texture_gl != NULL;
+}
+
+gboolean video_output_wants_surface(VideoOutput* self) {
+  return self->configuration.enable_surface_output;
+}
+
+void video_output_set_surface(VideoOutput* self,
+                              SurfaceOutput* surface,
+                              SurfaceOutputResultCallback done,
+                              gpointer data) {
+  texture_gl_set_surface(self->texture_gl, surface, done, data);
 }
 
 EGLDisplay video_output_get_egl_display(VideoOutput* self) {

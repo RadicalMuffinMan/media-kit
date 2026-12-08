@@ -16,17 +16,24 @@
 #include "mpv/render.h"
 #include "mpv/render_gl.h"
 
+#include "surface_output.h"
+
 typedef struct _VideoOutputConfiguration {
   gint64 width;
   gint64 height;
   bool enable_hardware_acceleration;
+  // Whether the video can move to a surface output: mpv's context is then made
+  // without a config, on Wayland when the driver allows.
+  bool enable_surface_output;
 
   _VideoOutputConfiguration(gint64 width = NULL,
                             gint64 height = NULL,
-                            bool enable_hardware_acceleration = true)
+                            bool enable_hardware_acceleration = true,
+                            bool enable_surface_output = false)
       : width(width),
         height(height),
-        enable_hardware_acceleration(enable_hardware_acceleration) {}
+        enable_hardware_acceleration(enable_hardware_acceleration),
+        enable_surface_output(enable_surface_output) {}
 } VideoOutputConfiguration;
 
 // Callback invoked when the texture ID updates i.e. video dimensions changes.
@@ -89,6 +96,20 @@ void video_output_set_texture_update_callback(
 void video_output_set_size(VideoOutput* self, gint64 width, gint64 height);
 
 mpv_render_context* video_output_get_render_context(VideoOutput* self);
+
+// Whether mpv's context was made without a config, so the render thread can
+// draw into a surface output as well as the texture.
+gboolean video_output_supports_shared_surface(VideoOutput* self);
+
+// Whether the app asked for the surface output (enable_surface_output).
+gboolean video_output_wants_surface(VideoOutput* self);
+
+// Moves rendering into |surface|, or back into the texture with NULL, keeping
+// mpv's render context. Only when |video_output_supports_shared_surface|.
+void video_output_set_surface(VideoOutput* self,
+                              SurfaceOutput* surface,
+                              SurfaceOutputResultCallback done,
+                              gpointer data);
 
 GdkGLContext* video_output_get_gdk_gl_context(VideoOutput* self);
 
