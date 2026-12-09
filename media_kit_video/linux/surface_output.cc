@@ -29,6 +29,7 @@
 #include <unistd.h>
 
 #include "color-management-v1-client-protocol.h"
+#include "fractional-scale-v1-client-protocol.h"
 #include "viewporter-client-protocol.h"
 
 namespace {
@@ -96,11 +97,13 @@ struct VideoSurface {
   wl_subcompositor* subcompositor = nullptr;
   wp_viewporter* viewporter = nullptr;
   wp_color_manager_v1* manager = nullptr;
+  wp_fractional_scale_manager_v1* fractional_manager = nullptr;
 
   wl_surface* parent = nullptr;
   wl_surface* surface = nullptr;
   wl_subsurface* subsurface = nullptr;
   wp_viewport* viewport = nullptr;
+  wp_fractional_scale_v1* fractional = nullptr;
   wp_color_management_surface_v1* color_surface = nullptr;
   wp_color_management_surface_feedback_v1* feedback = nullptr;
 
@@ -116,6 +119,8 @@ struct VideoSurface {
   Preferred preferred;
   bool info_done = false;
   bool preferred_changed = false;
+  // The compositor's exact scale for the surface, in 120ths; 0 until it says.
+  uint32_t preferred_scale = 0;
 
   // Main thread only. The geometry the app gave, in physical pixels relative
   // to the view, kept to place the subsurface again when the view moves in
@@ -186,12 +191,25 @@ void OnGlobal(void* data, wl_registry* registry, uint32_t name,
   } else if (strcmp(interface, wp_color_manager_v1_interface.name) == 0) {
     s->manager = static_cast<wp_color_manager_v1*>(
         wl_registry_bind(registry, name, &wp_color_manager_v1_interface, 1));
+  } else if (strcmp(interface, wp_fractional_scale_manager_v1_interface.name) ==
+             0) {
+    s->fractional_manager = static_cast<wp_fractional_scale_manager_v1*>(
+        wl_registry_bind(registry, name,
+                         &wp_fractional_scale_manager_v1_interface, 1));
   }
 }
 
 void OnGlobalRemove(void*, wl_registry*, uint32_t) {}
 
 const wl_registry_listener kRegistryListener = {OnGlobal, OnGlobalRemove};
+
+void OnPreferredScale(void* data, wp_fractional_scale_v1*, uint32_t scale) {
+  static_cast<VideoSurface*>(data)->preferred_scale = scale;
+}
+
+const wp_fractional_scale_v1_listener kFractionalScaleListener = {
+    OnPreferredScale,
+};
 
 void OnSupportedIntent(void* data, wp_color_manager_v1*, uint32_t intent) {
   if (intent == WP_COLOR_MANAGER_V1_RENDER_INTENT_PERCEPTUAL) {
@@ -499,6 +517,9 @@ void Disconnect(VideoSurface* s) {
   if (s->subcompositor) wl_subcompositor_destroy(s->subcompositor);
   if (s->viewporter) wp_viewporter_destroy(s->viewporter);
   if (s->manager) wp_color_manager_v1_destroy(s->manager);
+  if (s->fractional_manager) {
+    wp_fractional_scale_manager_v1_destroy(s->fractional_manager);
+  }
   wl_registry_destroy(s->registry);
   wl_proxy_wrapper_destroy(s->display_wrapper);
   wl_display_flush(s->display);
@@ -542,6 +563,12 @@ VideoSurface* CreateSurface(FlView* view) {
   wl_region_destroy(empty);
   if (s->viewporter != nullptr) {
     s->viewport = wp_viewporter_get_viewport(s->viewporter, s->surface);
+    if (s->fractional_manager != nullptr) {
+      s->fractional = wp_fractional_scale_manager_v1_get_fractional_scale(
+          s->fractional_manager, s->surface);
+      wp_fractional_scale_v1_add_listener(s->fractional,
+                                          &kFractionalScaleListener, s);
+    }
   }
   s->subsurface =
       wl_subcompositor_get_subsurface(s->subcompositor, s->surface, s->parent);
@@ -675,8 +702,9 @@ bool BindTarget(VideoSurface* s, EGLDisplay display, EGLContext context) {
   s->target_display = display;
   // Swaps never wait for a frame callback: mpv paces the frames.
   eglSwapInterval(display, 0);
-  g_message("media_kit: SurfaceOutput: bound to the shared context, %d-bit",
-            depth);
+  g_message("media_kit: SurfaceOutput: bound to the shared context, %d-bit, "
+            "buffer %dx%d",
+            depth, s->target_width, s->target_height);
   if (depth > 8) SetOwn(s, "dither-depth", std::to_string(depth));
   s->dest_width = s->dest_height = s->dest_scale = 0;
   s->target_mapped = false;
@@ -690,7 +718,7 @@ bool BindTarget(VideoSurface* s, EGLDisplay display, EGLContext context) {
 // nothing is to be drawn: hidden, unsized, or no new frame and nothing moved.
 bool PrepareTarget(VideoSurface* s, bool new_frame, int* width, int* height) {
   bool visible, retarget;
-  int logical_width, logical_height, scale;
+  int logical_width, logical_height, scale, buffer_width, buffer_height;
   {
     std::lock_guard<std::mutex> lock(s->mutex);
     visible = s->visible;
@@ -699,15 +727,8 @@ bool PrepareTarget(VideoSurface* s, bool new_frame, int* width, int* height) {
     logical_width = s->logical_width;
     logical_height = s->logical_height;
     scale = s->scale;
-    if (s->buffer_width > 0 && s->buffer_height > 0 &&
-        (s->buffer_width != s->target_width ||
-         s->buffer_height != s->target_height)) {
-      s->target_width = s->buffer_width;
-      s->target_height = s->buffer_height;
-      wl_egl_window_resize(s->target_window, s->target_width, s->target_height,
-                           0, 0);
-      s->target_dirty = true;
-    }
+    buffer_width = s->buffer_width;
+    buffer_height = s->buffer_height;
   }
   if (logical_width > 0 && logical_height > 0 &&
       (logical_width != s->dest_width || logical_height != s->dest_height ||
@@ -723,6 +744,24 @@ bool PrepareTarget(VideoSurface* s, bool new_frame, int* width, int* height) {
     s->target_dirty = true;
   }
   wl_display_dispatch_queue_pending(s->display, s->queue);
+  // GTK3 only knows whole scales: at 150% the view is drawn at 2x and the
+  // compositor shrinks it. The surface's buffer follows the exact scale.
+  if (s->preferred_scale > 0 && s->viewport != nullptr && logical_width > 0 &&
+      logical_height > 0) {
+    buffer_width = MAX((logical_width * s->preferred_scale + 60) / 120, 1);
+    buffer_height = MAX((logical_height * s->preferred_scale + 60) / 120, 1);
+  }
+  if (buffer_width > 0 && buffer_height > 0 &&
+      (buffer_width != s->target_width || buffer_height != s->target_height)) {
+    s->target_width = buffer_width;
+    s->target_height = buffer_height;
+    wl_egl_window_resize(s->target_window, s->target_width, s->target_height,
+                         0, 0);
+    s->target_dirty = true;
+    g_message("media_kit: SurfaceOutput: buffer %dx%d, scale %.3f",
+              buffer_width, buffer_height,
+              s->preferred_scale > 0 ? s->preferred_scale / 120.0 : scale);
+  }
   if (s->preferred_changed) {
     s->preferred_changed = false;
     ApplyTargetOutput(s, true);
@@ -822,10 +861,14 @@ void surface_output_free(SurfaceOutput* self) {
   if (s->client != nullptr) mpv_destroy(s->client);
   if (s->feedback) wp_color_management_surface_feedback_v1_destroy(s->feedback);
   if (s->color_surface) wp_color_management_surface_v1_destroy(s->color_surface);
+  if (s->fractional) wp_fractional_scale_v1_destroy(s->fractional);
   if (s->viewport) wp_viewport_destroy(s->viewport);
   wl_subsurface_destroy(s->subsurface);
   wl_surface_destroy(s->surface);
   if (s->manager) wp_color_manager_v1_destroy(s->manager);
+  if (s->fractional_manager) {
+    wp_fractional_scale_manager_v1_destroy(s->fractional_manager);
+  }
   if (s->viewporter) wp_viewporter_destroy(s->viewporter);
   wl_subcompositor_destroy(s->subcompositor);
   wl_compositor_destroy(s->compositor);

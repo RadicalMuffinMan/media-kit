@@ -27,6 +27,7 @@ if(MEDIA_KIT_LIBS_AVAILABLE)
     "surface_thread.cc"
     "${CMAKE_CURRENT_BINARY_DIR}/color-management-v1-protocol.c"
     "${CMAKE_CURRENT_BINARY_DIR}/viewporter-protocol.c"
+    "${CMAKE_CURRENT_BINARY_DIR}/fractional-scale-v1-protocol.c"
   )
 
   apply_standard_settings(${PLUGIN_NAME})
@@ -39,10 +40,10 @@ if(MEDIA_KIT_LIBS_AVAILABLE)
   pkg_check_modules(surface REQUIRED IMPORTED_TARGET wayland-client wayland-egl
                     egl)
 
-  # Bundled from wayland-protocols 1.49: color-management-v1 needs 1.41, newer
-  # than many distros ship.
+  # Bundled from wayland-protocols 1.49 (fractional-scale-v1 from 1.50):
+  # color-management-v1 needs 1.41, newer than many distros ship.
   find_program(WAYLAND_SCANNER wayland-scanner REQUIRED)
-  foreach(name "color-management-v1" "viewporter")
+  foreach(name "color-management-v1" "viewporter" "fractional-scale-v1")
     set(xml "${CMAKE_CURRENT_SOURCE_DIR}/protocols/${name}.xml")
     add_custom_command(
       OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/${name}-client-protocol.h"
