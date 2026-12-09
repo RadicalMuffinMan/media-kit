@@ -41,7 +41,11 @@ if(MEDIA_KIT_LIBS_AVAILABLE)
 
   # Bundled from wayland-protocols 1.49 (fractional-scale-v1 from 1.50):
   # color-management-v1 needs 1.41, newer than many distros ship.
-  find_program(WAYLAND_SCANNER wayland-scanner REQUIRED)
+  # By hand: find_program's REQUIRED needs CMake 3.18.
+  find_program(WAYLAND_SCANNER wayland-scanner)
+  if(NOT WAYLAND_SCANNER)
+    message(FATAL_ERROR "media_kit: wayland-scanner not found")
+  endif()
   foreach(name "color-management-v1" "viewporter" "fractional-scale-v1")
     set(xml "${CMAKE_CURRENT_SOURCE_DIR}/protocols/${name}.xml")
     add_custom_command(
