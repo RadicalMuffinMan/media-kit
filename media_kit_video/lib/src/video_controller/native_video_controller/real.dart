@@ -243,7 +243,8 @@ class NativeVideoController extends PlatformVideoController {
   }
 
   /// Linux only: whether a surface output can be set up, i.e. the app runs
-  /// on Wayland and the compositor has subsurfaces.
+  /// on Wayland, the compositor has subsurfaces and the EGL driver makes
+  /// contexts without a config.
   static Future<bool> surfaceOutputSupported() async {
     if (!Platform.isLinux) return false;
     return await _channel.invokeMethod<bool>(

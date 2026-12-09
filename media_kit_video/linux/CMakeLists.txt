@@ -24,7 +24,6 @@ if(MEDIA_KIT_LIBS_AVAILABLE)
     "utils.cc"
     "surface_output.cc"
     "surface_switch.cc"
-    "surface_thread.cc"
     "${CMAKE_CURRENT_BINARY_DIR}/color-management-v1-protocol.c"
     "${CMAKE_CURRENT_BINARY_DIR}/viewporter-protocol.c"
     "${CMAKE_CURRENT_BINARY_DIR}/fractional-scale-v1-protocol.c"

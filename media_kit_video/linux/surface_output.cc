@@ -460,13 +460,13 @@ void PostOutput(VideoSurface* s, bool hdr, uint32_t peak) {
 
 // 10 bits per channel when the driver offers it, 8 otherwise, for a GL ES
 // context to draw into a window surface.
-EGLConfig ChooseConfig(EGLDisplay display, int* depth,
-                       EGLint renderable = EGL_OPENGL_ES2_BIT) {
+EGLConfig ChooseConfig(EGLDisplay display, int* depth) {
   for (int bits : {10, 8}) {
     const EGLint attribs[] = {
-        EGL_SURFACE_TYPE, EGL_WINDOW_BIT, EGL_RENDERABLE_TYPE, renderable,
-        EGL_RED_SIZE,     bits,           EGL_GREEN_SIZE,      bits,
-        EGL_BLUE_SIZE,    bits,           EGL_ALPHA_SIZE,      0,
+        EGL_SURFACE_TYPE, EGL_WINDOW_BIT,
+        EGL_RENDERABLE_TYPE, EGL_OPENGL_ES2_BIT,
+        EGL_RED_SIZE, bits, EGL_GREEN_SIZE, bits, EGL_BLUE_SIZE, bits,
+        EGL_ALPHA_SIZE, 0,
         EGL_NONE,
     };
     EGLConfig configs[64];
@@ -667,7 +667,7 @@ void ApplyTargetOutput(VideoSurface* s, bool query) {
 
 bool BindTarget(VideoSurface* s, EGLDisplay display, EGLContext context) {
   int depth = 8;
-  EGLConfig config = ChooseConfig(display, &depth, EGL_OPENGL_ES2_BIT);
+  EGLConfig config = ChooseConfig(display, &depth);
   if (config == nullptr) {
     g_warning("media_kit: SurfaceOutput: no window config for the context");
     return false;
@@ -972,16 +972,6 @@ void surface_output_retarget(SurfaceOutput* self) {
 }
 
 // --- The rendering thread -------------------------------------------------------
-
-gpointer surface_output_create_context(gpointer display) {
-  int depth = 8;
-  EGLConfig config = ChooseConfig(static_cast<EGLDisplay>(display), &depth);
-  if (config == nullptr) return nullptr;
-  const EGLint attribs[] = {EGL_CONTEXT_CLIENT_VERSION, 2, EGL_NONE};
-  EGLContext context = eglCreateContext(static_cast<EGLDisplay>(display),
-                                        config, EGL_NO_CONTEXT, attribs);
-  return context == EGL_NO_CONTEXT ? nullptr : context;
-}
 
 gboolean surface_output_bind(SurfaceOutput* self,
                              gpointer display,

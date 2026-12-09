@@ -11,9 +11,8 @@
 #include <mpv/client.h>
 
 // A Wayland subsurface below the Flutter view for mpv to draw into, tagged for
-// HDR when the output takes it. It owns no thread or GL context: whichever
-// thread renders binds a context to it (texture_gl.cc when mpv's context can
-// draw anywhere, surface_thread.cc otherwise).
+// HDR when the output takes it. It owns no thread or GL context: the texture's
+// render thread (texture_gl.cc) binds mpv's config-less context to it.
 //
 // EGL objects are passed untyped, so this header goes with epoxy's EGL header
 // and the system one alike.
@@ -81,14 +80,9 @@ void surface_output_retarget(SurfaceOutput* self);
 
 // --- The rendering thread -------------------------------------------------------
 
-// A GL ES context for |display| (an EGLDisplay) made with the surface's window
-// config, for a thread whose own context can't be made current on it. NULL on
-// failure.
-gpointer surface_output_create_context(gpointer display);
-
 // Makes |context| (an EGLContext) current on the surface and tags the surface
 // for the output. The context has to be made without a config
-// (EGL_KHR_no_config_context) or by |surface_output_create_context|.
+// (EGL_KHR_no_config_context).
 gboolean surface_output_bind(SurfaceOutput* self,
                              gpointer display,
                              gpointer context);

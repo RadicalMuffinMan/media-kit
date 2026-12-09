@@ -101,6 +101,10 @@ mpv_render_context* video_output_get_render_context(VideoOutput* self);
 // draw into a surface output as well as the texture.
 gboolean video_output_supports_shared_surface(VideoOutput* self);
 
+// Whether a surface output's context can be made at all: on Wayland, with
+// EGL_KHR_no_config_context. Asked without an output.
+gboolean video_output_surface_supported();
+
 // Whether the app asked for the surface output (enable_surface_output).
 gboolean video_output_wants_surface(VideoOutput* self);
 
@@ -110,11 +114,6 @@ void video_output_set_surface(VideoOutput* self,
                               SurfaceOutput* surface,
                               SurfaceOutputResultCallback done,
                               gpointer data);
-
-// Calls |done| on the main thread once the texture has a frame for Flutter.
-void video_output_notify_first_frame(VideoOutput* self,
-                                     SurfaceOutputResultCallback done,
-                                     gpointer data);
 
 GdkGLContext* video_output_get_gdk_gl_context(VideoOutput* self);
 

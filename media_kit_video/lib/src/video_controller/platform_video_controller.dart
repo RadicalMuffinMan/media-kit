@@ -124,8 +124,9 @@ class VideoControllerConfiguration {
   /// Linux only: whether the video can move to a surface output
   /// ([VideoController.setSurfaceOutput]), e.g. for HDR. On Wayland
   /// this makes mpv's EGL context without a config, so the texture's render
-  /// thread can draw into the surface too; without it the texture path stays
-  /// exactly as it was.
+  /// thread can draw into the surface too; where the driver can't, or without
+  /// it, the texture path stays exactly as it was and there is no surface
+  /// output.
   ///
   /// Default: `false`
   final bool surfaceOutput;

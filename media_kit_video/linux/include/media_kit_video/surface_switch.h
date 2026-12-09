@@ -11,22 +11,15 @@
 #include "video_output.h"
 
 // Moves one mpv core's video between Flutter's texture and a surface output.
-//
-// When mpv's context was made without a config, the texture's render thread
+// mpv's context was made without a config, so the texture's render thread
 // draws into the surface as well, and switching only changes where the next
-// frame goes. Otherwise (the fallback) mpv's one render context has to move:
-// the texture output is dropped, a thread of the surface's own takes over, and
-// `vo` is turned off and on around it.
+// frame goes.
 typedef struct _SurfaceSwitch SurfaceSwitch;
 
 // What the switch needs from whoever holds the core's texture output.
 typedef struct {
   // The core's texture output, NULL while there is none.
   VideoOutput* (*texture)(gint64 handle, gpointer data);
-  // Fallback only: frees the texture output, and with it its render context.
-  void (*drop_texture)(gint64 handle, gpointer data);
-  // Fallback only: builds the texture output again.
-  void (*build_texture)(gint64 handle, gpointer data);
   // The surface settled on HDR (at |peak| nits) or SDR.
   void (*changed)(gint64 handle, gboolean hdr, guint32 peak, gpointer data);
   gpointer data;
@@ -36,13 +29,14 @@ SurfaceSwitch* surface_switch_new(FlView* view,
                                   gint64 handle,
                                   SurfaceSwitchHost host);
 
-// Puts the video back on the texture if it isn't, and frees the switch. In
-// the shared case the texture output is dropped too, as its render thread
-// draws into the surface; the caller disposes the core's output as usual.
+// Frees the switch and its surface. The texture's render thread may be
+// drawing into it: the caller stops it first.
 void surface_switch_free(SurfaceSwitch* self);
 
 // To the surface, or back to the texture. |result| comes on the main thread:
-// FALSE when the surface could not be set up, and the texture stays.
+// FALSE when the surface could not be set up, and the texture stays. While a
+// switch is under way another one is refused, except a switch off, which
+// cancels a switch on still waiting for its frame.
 void surface_switch_set(SurfaceSwitch* self,
                         gboolean on,
                         SurfaceOutputResultCallback result,
@@ -58,9 +52,5 @@ void surface_switch_set_geometry(SurfaceSwitch* self,
 void surface_switch_set_visible(SurfaceSwitch* self, gboolean visible);
 
 void surface_switch_retarget(SurfaceSwitch* self);
-
-// Whether the fallback has mpv's render context: no texture output can be
-// built until it lets go.
-gboolean surface_switch_holds_core(SurfaceSwitch* self);
 
 #endif  // SURFACE_SWITCH_H_

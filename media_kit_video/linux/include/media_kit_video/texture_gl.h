@@ -67,12 +67,6 @@ void texture_gl_set_surface(TextureGL* self,
                             SurfaceOutputResultCallback done,
                             gpointer data);
 
-// Calls |done| on the main thread once the texture has offered Flutter a
-// frame: TRUE, or FALSE if the render thread stops first.
-void texture_gl_notify_first_frame(TextureGL* self,
-                                   SurfaceOutputResultCallback done,
-                                   gpointer data);
-
 /**
  * @brief Populates texture with video frame.
  */

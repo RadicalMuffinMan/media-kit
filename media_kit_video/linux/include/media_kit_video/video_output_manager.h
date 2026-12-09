@@ -116,7 +116,8 @@ void video_output_manager_retarget_surface(VideoOutputManager* self,
 
 /**
  * @brief Whether a surface output can be set up at all: Wayland, with
- * subsurfaces.
+ * subsurfaces, and an EGL driver that makes contexts without a config
+ * (EGL_KHR_no_config_context).
  */
 gboolean video_output_manager_surface_supported(VideoOutputManager* self);
 

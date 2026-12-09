@@ -174,7 +174,8 @@ class VideoController {
   }
 
   /// Linux only: whether a surface output can be set up, i.e. the app runs on
-  /// Wayland and the compositor has subsurfaces. False elsewhere.
+  /// Wayland, the compositor has subsurfaces and the EGL driver makes contexts
+  /// without a config. False elsewhere.
   static Future<bool> surfaceOutputSupported() =>
       NativeVideoController.surfaceOutputSupported();
 

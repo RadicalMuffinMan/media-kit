@@ -15,8 +15,6 @@
 #include <gdk/gdkwayland.h>
 #include <gdk/gdkx.h>
 
-#include <utility>
-
 struct _VideoOutput {
   GObject parent_instance;
   TextureGL* texture_gl;
@@ -220,6 +218,19 @@ static EGLDisplay video_output_open_egl_display() {
   return display;
 }
 
+// Whether mpv's context can be made without a config on |display|, so the
+// texture's render thread can draw into a surface output as well.
+static gboolean video_output_can_share_surface(EGLDisplay display) {
+  return GDK_IS_WAYLAND_DISPLAY(gdk_display_get_default()) &&
+         epoxy_has_egl_extension(display, "EGL_KHR_no_config_context");
+}
+
+gboolean video_output_surface_supported() {
+  // The same display Flutter's context is on: one per Wayland connection.
+  EGLDisplay display = video_output_open_egl_display();
+  return display != EGL_NO_DISPLAY && video_output_can_share_surface(display);
+}
+
 static void video_output_restore_egl(EGLDisplay display,
                                      EGLSurface draw,
                                      EGLSurface read,
@@ -308,14 +319,10 @@ VideoOutput* video_output_new(FlTextureRegistrar* texture_registrar,
         
         // Without a config the same context can also draw into a 10-bit
         // window surface, so the surface output switches by target alone.
-        // Only for an app that asked for the surface output;
-        // MEDIA_KIT_SURFACE_SHARED=0 keeps the configured context even then.
+        // Only for an app that asked for the surface output.
         self->shared_surface =
             self->configuration.enable_surface_output &&
-            GDK_IS_WAYLAND_DISPLAY(gdk_display_get_default()) &&
-            epoxy_has_egl_extension(self->egl_display,
-                                    "EGL_KHR_no_config_context") &&
-            g_strcmp0(g_getenv("MEDIA_KIT_SURFACE_SHARED"), "0") != 0;
+            video_output_can_share_surface(self->egl_display);
         if (self->shared_surface) {
           self->egl_context =
               eglCreateContext(self->egl_display, (EGLConfig)0 /* EGL_NO_CONFIG_KHR */,
@@ -544,25 +551,6 @@ void video_output_set_surface(VideoOutput* self,
                               SurfaceOutputResultCallback done,
                               gpointer data) {
   texture_gl_set_surface(self->texture_gl, surface, done, data);
-}
-
-void video_output_notify_first_frame(VideoOutput* self,
-                                     SurfaceOutputResultCallback done,
-                                     gpointer data) {
-  if (self->texture_gl != NULL) {
-    texture_gl_notify_first_frame(self->texture_gl, done, data);
-    return;
-  }
-  // The software path: nothing to wait for.
-  using Notice = std::pair<SurfaceOutputResultCallback, gpointer>;
-  g_idle_add(
-      [](gpointer pair) -> gboolean {
-        auto* notice = static_cast<Notice*>(pair);
-        notice->first(TRUE, notice->second);
-        delete notice;
-        return G_SOURCE_REMOVE;
-      },
-      new Notice(done, data));
 }
 
 EGLDisplay video_output_get_egl_display(VideoOutput* self) {
