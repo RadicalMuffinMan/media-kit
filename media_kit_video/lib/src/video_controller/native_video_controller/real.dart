@@ -259,8 +259,10 @@ class NativeVideoController extends PlatformVideoController {
   /// Linux only: moves the video between Flutter's texture and a Wayland
   /// subsurface below the view, which can carry HDR. The view has to be see
   /// through where the video goes, and there is no texture while it's on.
-  /// Needs [VideoControllerConfiguration.surfaceOutput]. Returns false when
-  /// the surface could not be set up; the texture stays.
+  /// Needs [VideoControllerConfiguration.surfaceOutput]. Answers once the
+  /// target has a frame, or at once while the surface is hidden or has no
+  /// geometry yet. Returns false when the surface could not be set up; the
+  /// texture stays.
   Future<bool> setSurfaceOutput(bool enabled) async {
     if (!Platform.isLinux) return false;
     final handle = await player.handle;
@@ -277,7 +279,7 @@ class NativeVideoController extends PlatformVideoController {
   }
 
   /// Linux only: where the surface output goes, in physical pixels relative
-  /// to the Flutter view.
+  /// to the Flutter view. Nothing is shown on the surface until it is set.
   Future<void> setSurfaceGeometry(Rect rect) async {
     if (!Platform.isLinux) return;
     final handle = await player.handle;

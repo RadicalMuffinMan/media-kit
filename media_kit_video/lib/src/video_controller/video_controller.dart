@@ -182,8 +182,9 @@ class VideoController {
   /// subsurface below the view, which can carry HDR ([surfaceHdr]). The view
   /// has to be see through where the video goes, and there is no texture
   /// while it's on. Needs [VideoControllerConfiguration.surfaceOutput].
-  /// Answers once the target has a frame; false when the surface could not be
-  /// set up, and the texture stays.
+  /// Answers once the target has a frame, or at once while the surface is
+  /// hidden or has no geometry yet; false when the surface could not be set
+  /// up, and the texture stays.
   Future<bool> setSurfaceOutput(bool enabled) async {
     final instance = await platform.future;
     if (instance is! NativeVideoController) return false;
@@ -191,7 +192,8 @@ class VideoController {
   }
 
   /// Linux only: where the surface output goes, in physical pixels relative
-  /// to the Flutter view. Can be set before the surface output is on.
+  /// to the Flutter view. Can be set before or after the surface output is
+  /// on; nothing is shown on the surface until it is.
   Future<void> setSurfaceGeometry(Rect rect) async {
     final instance = await platform.future;
     if (instance is! NativeVideoController) return;

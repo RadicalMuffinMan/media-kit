@@ -41,7 +41,8 @@ struct _SurfaceSwitch {
   gchar* vo;
   gchar* sid;
 
-  // Where the surface goes, kept from before it exists.
+  // Where the surface goes, kept from before it exists. Shown unless the app
+  // hid it; nothing is drawn until it has a geometry.
   gboolean has_geometry;
   gint x, y, width, height;
   gboolean visible;
@@ -83,8 +84,8 @@ static SurfaceOutput* surface_switch_new_surface(SurfaceSwitch* self) {
   if (self->has_geometry) {
     surface_output_set_geometry(surface, self->x, self->y, self->width,
                                 self->height);
-    surface_output_set_visible(surface, self->visible);
   }
+  surface_output_set_visible(surface, self->visible);
   return surface;
 }
 
@@ -264,6 +265,7 @@ SurfaceSwitch* surface_switch_new(FlView* view,
   self->handle = handle;
   self->host = host;
   self->alive = std::make_shared<bool>(true);
+  self->visible = TRUE;
   return self;
 }
 
@@ -333,9 +335,6 @@ void surface_switch_set_geometry(SurfaceSwitch* self,
                                  gint y,
                                  gint width,
                                  gint height) {
-  if (!self->has_geometry) {
-    self->visible = TRUE;
-  }
   self->has_geometry = TRUE;
   self->x = x;
   self->y = y;
