@@ -19,6 +19,7 @@
 
 #include <cstdint>
 #include <cstring>
+#include <map>
 #include <memory>
 #include <mutex>
 #include <string>
@@ -130,11 +131,13 @@ struct VideoSurface {
   // Wakes whichever thread renders into the surface when something changed.
   void (*wake_hook)(gpointer) = nullptr;
   gpointer wake_data = nullptr;
-  // mpv's options as they were before the surface changed them.
-  std::vector<std::pair<std::string, std::string>> restore;
-
   // Set on the main thread, taken by the rendering thread, under |mutex|.
   std::mutex mutex;
+  // mpv's options as they were before the surface changed them, or as the app
+  // set them since; put back when the surface goes.
+  std::vector<std::pair<std::string, std::string>> restore;
+  // What the surface itself last set each option to.
+  std::map<std::string, std::string> own;
   int buffer_width = 0;
   int buffer_height = 0;
   int logical_width = 0;
@@ -359,6 +362,16 @@ void MpvSet(VideoSurface* s, const char* name, const std::string& value) {
   }
 }
 
+// An option the surface sets for itself, as opposed to one it puts back. A
+// different value found there later was set by the app.
+void SetOwn(VideoSurface* s, const char* name, const std::string& value) {
+  {
+    std::lock_guard<std::mutex> lock(s->mutex);
+    s->own[name] = value;
+  }
+  MpvSet(s, name, value);
+}
+
 bool TagPq(VideoSurface* s, const Output& output) {
   if (s->color_surface == nullptr) return false;
   wp_image_description_creator_params_v1* params =
@@ -388,9 +401,9 @@ bool TagPq(VideoSurface* s, const Output& output) {
       WP_COLOR_MANAGER_V1_RENDER_INTENT_PERCEPTUAL);
   wp_image_description_v1_destroy(description);
 
-  MpvSet(s, "target-trc", "pq");
-  MpvSet(s, "target-prim", "bt.2020");
-  MpvSet(s, "target-peak", std::to_string(output.peak));
+  SetOwn(s, "target-trc", "pq");
+  SetOwn(s, "target-prim", "bt.2020");
+  SetOwn(s, "target-peak", std::to_string(output.peak));
   return true;
 }
 
@@ -398,9 +411,9 @@ void TagSdr(VideoSurface* s) {
   if (s->color_surface != nullptr) {
     wp_color_management_surface_v1_unset_image_description(s->color_surface);
   }
-  MpvSet(s, "target-trc", "auto");
-  MpvSet(s, "target-prim", "auto");
-  MpvSet(s, "target-peak", "auto");
+  SetOwn(s, "target-trc", "auto");
+  SetOwn(s, "target-prim", "auto");
+  SetOwn(s, "target-peak", "auto");
 }
 
 // --- Main-thread notifications --------------------------------------------
@@ -664,7 +677,7 @@ bool BindTarget(VideoSurface* s, EGLDisplay display, EGLContext context) {
   eglSwapInterval(display, 0);
   g_message("media_kit: SurfaceOutput: bound to the shared context, %d-bit",
             depth);
-  if (depth > 8) MpvSet(s, "dither-depth", std::to_string(depth));
+  if (depth > 8) SetOwn(s, "dither-depth", std::to_string(depth));
   s->dest_width = s->dest_height = s->dest_scale = 0;
   s->target_mapped = false;
   s->target_dirty = true;
@@ -859,6 +872,7 @@ void surface_output_set_restore(SurfaceOutput* self,
                                 const gchar* const* values,
                                 guint count) {
   VideoSurface* s = self->surface;
+  std::lock_guard<std::mutex> lock(s->mutex);
   s->restore.clear();
   for (guint i = 0; i < count; i++) {
     s->restore.emplace_back(keys[i], values[i] != nullptr ? values[i] : "auto");
@@ -885,10 +899,32 @@ void surface_output_set_visible(SurfaceOutput* self, gboolean visible) {
 
 void surface_output_retarget(SurfaceOutput* self) {
   VideoSurface* s = self->surface;
+  // The app has just set mpv's options: those that differ from the surface's
+  // own are the app's, and go back when the surface goes. Read before taking
+  // the lock, since the core can be waiting on the rendering thread.
+  std::vector<std::string> keys;
   {
     std::lock_guard<std::mutex> lock(s->mutex);
+    for (const auto& option : s->restore) keys.push_back(option.first);
+  }
+  std::vector<gchar*> current;
+  for (const auto& key : keys) {
+    current.push_back(s->mpv != nullptr
+                          ? mpv_get_property_string(s->mpv, key.c_str())
+                          : nullptr);
+  }
+  {
+    std::lock_guard<std::mutex> lock(s->mutex);
+    for (size_t i = 0; i < keys.size(); i++) {
+      if (current[i] == nullptr) continue;
+      const auto own = s->own.find(keys[i]);
+      if (own == s->own.end() || own->second != current[i]) {
+        s->restore[i].second = current[i];
+      }
+    }
     s->retarget = true;
   }
+  for (gchar* value : current) mpv_free(value);
   Wake(s);
 }
 
@@ -924,7 +960,12 @@ gboolean surface_output_swap(SurfaceOutput* self) {
 
 void surface_output_restore_options(SurfaceOutput* self) {
   VideoSurface* s = self->surface;
-  for (const auto& option : s->restore) {
+  std::vector<std::pair<std::string, std::string>> restore;
+  {
+    std::lock_guard<std::mutex> lock(s->mutex);
+    restore = s->restore;
+  }
+  for (const auto& option : restore) {
     MpvSet(s, option.first.c_str(), option.second);
   }
 }

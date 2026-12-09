@@ -75,7 +75,8 @@ void surface_output_set_geometry(SurfaceOutput* self,
 
 void surface_output_set_visible(SurfaceOutput* self, gboolean visible);
 
-// Sets mpv's target-* options again, after something overwrote them.
+// Sets mpv's target-* options again, after the app overwrote them. Whatever the
+// app set the restored options to is what goes back when the surface goes.
 void surface_output_retarget(SurfaceOutput* self);
 
 // --- The rendering thread -------------------------------------------------------
