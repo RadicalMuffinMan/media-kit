@@ -252,6 +252,17 @@ class NativeVideoController extends PlatformVideoController {
         false;
   }
 
+  /// Linux only: whether the surface output can also carry HDR, i.e. the
+  /// compositor takes PQ/BT.2020. Not whether the screen the window is on is
+  /// in HDR mode: [surfaceHdr] says that once the surface output is on.
+  static Future<bool> surfaceOutputHdrSupported() async {
+    if (!Platform.isLinux) return false;
+    return await _channel.invokeMethod<bool>(
+          'VideoOutputManager.SurfaceHdrSupported',
+        ) ??
+        false;
+  }
+
   /// Linux only: whether the surface output carries HDR, as it settled
   /// against the compositor. Null while the texture is in use.
   final ValueNotifier<bool?> surfaceHdr = ValueNotifier<bool?>(null);

@@ -196,6 +196,11 @@ static void media_kit_video_plugin_handle_method_call(
     response = FL_METHOD_RESPONSE(fl_method_success_response_new(
         fl_value_new_bool(video_output_manager_surface_supported(
             self->video_output_manager))));
+  } else if (g_strcmp0(method, "VideoOutputManager.SurfaceHdrSupported") ==
+             0) {
+    response = FL_METHOD_RESPONSE(fl_method_success_response_new(
+        fl_value_new_bool(video_output_manager_surface_hdr_supported(
+            self->video_output_manager))));
   } else if (g_strcmp0(method, "Utils.EnterNativeFullscreen") == 0) {
     utils_enter_native_fullscreen(
         gtk_widget_get_toplevel(GTK_WIDGET(self->view)));

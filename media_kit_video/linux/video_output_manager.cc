@@ -29,6 +29,10 @@ struct _VideoOutputManager {
   GHashTable* switches; /* handle -> SurfaceSwitch*, once a surface is asked */
   SurfaceOutputListener surface_listener;
   gpointer surface_listener_context;
+  // What the compositor offers, asked once it can answer.
+  gboolean probed;
+  gboolean surface_supported;
+  gboolean surface_hdr;
 };
 
 G_DEFINE_TYPE(VideoOutputManager, video_output_manager, G_TYPE_OBJECT)
@@ -244,11 +248,20 @@ void video_output_manager_retarget_surface(VideoOutputManager* self,
   }
 }
 
-gboolean video_output_manager_surface_supported(VideoOutputManager* self) {
-  SurfaceOutput* probe = surface_output_new(self->view);
-  if (probe == NULL) {
-    return FALSE;
+// The compositor's globals don't change while the app runs.
+static void video_output_manager_probe(VideoOutputManager* self) {
+  if (!self->probed) {
+    self->probed = surface_output_probe(self->view, &self->surface_supported,
+                                        &self->surface_hdr);
   }
-  surface_output_free(probe);
-  return TRUE;
+}
+
+gboolean video_output_manager_surface_supported(VideoOutputManager* self) {
+  video_output_manager_probe(self);
+  return self->surface_supported;
+}
+
+gboolean video_output_manager_surface_hdr_supported(VideoOutputManager* self) {
+  video_output_manager_probe(self);
+  return self->surface_hdr;
 }

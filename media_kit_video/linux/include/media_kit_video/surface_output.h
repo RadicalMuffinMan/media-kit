@@ -33,6 +33,13 @@ typedef void (*SurfaceOutputChangedCallback)(gboolean hdr,
 // NULL when the display isn't Wayland or the compositor lacks subsurfaces.
 SurfaceOutput* surface_output_new(FlView* view);
 
+// What the compositor offers, without making a surface: |supported| when a
+// surface can be made, |hdr| when it can also be tagged PQ/BT.2020. FALSE when
+// it can't tell yet, because the window isn't realised.
+gboolean surface_output_probe(FlView* view,
+                              gboolean* supported,
+                              gboolean* hdr);
+
 // Destroys the surface. Whatever renders into it must have unbound it.
 void surface_output_free(SurfaceOutput* self);
 

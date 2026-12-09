@@ -29,6 +29,8 @@ class NativeVideoController extends PlatformVideoController {
 
   static Future<bool> surfaceOutputSupported() async => false;
 
+  static Future<bool> surfaceOutputHdrSupported() async => false;
+
   final ValueNotifier<bool?> surfaceHdr = ValueNotifier<bool?>(null);
 
   Future<bool> setSurfaceOutput(bool enabled) async => false;

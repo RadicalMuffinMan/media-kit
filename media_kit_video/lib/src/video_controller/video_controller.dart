@@ -178,6 +178,13 @@ class VideoController {
   static Future<bool> surfaceOutputSupported() =>
       NativeVideoController.surfaceOutputSupported();
 
+  /// Linux only: whether the surface output can also carry HDR, i.e. the
+  /// compositor takes PQ/BT.2020. Not whether the screen the window is on is
+  /// in HDR mode: [surfaceHdr] says that once the surface output is on. False
+  /// elsewhere.
+  static Future<bool> surfaceOutputHdrSupported() =>
+      NativeVideoController.surfaceOutputHdrSupported();
+
   /// Linux only: moves the video between Flutter's texture and a Wayland
   /// subsurface below the view, which can carry HDR ([surfaceHdr]). The view
   /// has to be see through where the video goes, and there is no texture

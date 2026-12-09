@@ -455,14 +455,10 @@ EGLConfig ChooseConfig(EGLDisplay display, int* depth,
 
 // --- Surface lifetime (main thread) ---------------------------------------
 
-VideoSurface* CreateSurface(FlView* view) {
-  GtkWidget* window = gtk_widget_get_toplevel(GTK_WIDGET(view));
+// The compositor's globals, bound on a queue of our own, and what its colour
+// manager offers. |gdk_window| is the realised toplevel on a Wayland display.
+VideoSurface* Connect(FlView* view, GtkWidget* window, GdkWindow* gdk_window) {
   GdkDisplay* gdk_display = gtk_widget_get_display(window);
-  GdkWindow* gdk_window = gtk_widget_get_window(window);
-  if (!GDK_IS_WAYLAND_DISPLAY(gdk_display) || gdk_window == nullptr) {
-    return nullptr;
-  }
-
   auto* s = new VideoSurface();
   s->window = window;
   s->view = GTK_WIDGET(view);
@@ -477,28 +473,53 @@ VideoSurface* CreateSurface(FlView* view) {
   s->registry = wl_display_get_registry(s->display_wrapper);
   wl_registry_add_listener(s->registry, &kRegistryListener, s);
   Roundtrip(s);
-
-  // Without a viewport the surface scales with wl_surface.set_buffer_scale,
-  // which needs version 3.
-  if (s->compositor == nullptr || s->subcompositor == nullptr ||
-      s->parent == nullptr ||
-      (s->viewporter == nullptr &&
-       wl_proxy_get_version(reinterpret_cast<wl_proxy*>(s->compositor)) < 3)) {
-    g_warning("media_kit: SurfaceOutput: the compositor lacks subsurfaces");
-    // Nothing that needs a careful teardown exists yet.
-    if (s->compositor) wl_compositor_destroy(s->compositor);
-    if (s->subcompositor) wl_subcompositor_destroy(s->subcompositor);
-    if (s->viewporter) wp_viewporter_destroy(s->viewporter);
-    if (s->manager) wp_color_manager_v1_destroy(s->manager);
-    wl_registry_destroy(s->registry);
-    wl_proxy_wrapper_destroy(s->display_wrapper);
-    wl_event_queue_destroy(s->queue);
-    delete s;
-    return nullptr;
-  }
   if (s->manager != nullptr) {
     wp_color_manager_v1_add_listener(s->manager, &kManagerListener, s);
     Roundtrip(s);
+  }
+  return s;
+}
+
+// Undoes Connect, before any surface is made.
+void Disconnect(VideoSurface* s) {
+  if (s->compositor) wl_compositor_destroy(s->compositor);
+  if (s->subcompositor) wl_subcompositor_destroy(s->subcompositor);
+  if (s->viewporter) wp_viewporter_destroy(s->viewporter);
+  if (s->manager) wp_color_manager_v1_destroy(s->manager);
+  wl_registry_destroy(s->registry);
+  wl_proxy_wrapper_destroy(s->display_wrapper);
+  wl_display_flush(s->display);
+  wl_event_queue_destroy(s->queue);
+  delete s;
+}
+
+bool HasSubsurfaces(VideoSurface* s) {
+  // Without a viewport the surface scales with wl_surface.set_buffer_scale,
+  // which needs version 3.
+  return s->compositor != nullptr && s->subcompositor != nullptr &&
+         s->parent != nullptr &&
+         (s->viewporter != nullptr ||
+          wl_proxy_get_version(reinterpret_cast<wl_proxy*>(s->compositor)) >=
+              3);
+}
+
+bool TakesPq(VideoSurface* s) {
+  return s->manager != nullptr && s->parametric && s->perceptual && s->pq &&
+         s->bt2020;
+}
+
+VideoSurface* CreateSurface(FlView* view) {
+  GtkWidget* window = gtk_widget_get_toplevel(GTK_WIDGET(view));
+  GdkWindow* gdk_window = gtk_widget_get_window(window);
+  if (!GDK_IS_WAYLAND_DISPLAY(gtk_widget_get_display(window)) ||
+      gdk_window == nullptr) {
+    return nullptr;
+  }
+  VideoSurface* s = Connect(view, window, gdk_window);
+  if (!HasSubsurfaces(s)) {
+    g_warning("media_kit: SurfaceOutput: the compositor lacks subsurfaces");
+    Disconnect(s);
+    return nullptr;
   }
 
   s->surface = wl_compositor_create_surface(s->compositor);
@@ -514,8 +535,7 @@ VideoSurface* CreateSurface(FlView* view) {
   wl_subsurface_place_below(s->subsurface, s->parent);
   wl_subsurface_set_desync(s->subsurface);
 
-  if (s->manager != nullptr && s->parametric && s->perceptual && s->pq &&
-      s->bt2020) {
+  if (TakesPq(s)) {
     s->color_surface = wp_color_manager_v1_get_surface(s->manager, s->surface);
     // The window's preferred description: the subsurface is on the same
     // output, and the window is already mapped there.
@@ -760,6 +780,26 @@ SurfaceOutput* surface_output_new(FlView* view) {
   s->allocate_handler = g_signal_connect(s->view, "size-allocate",
                                          G_CALLBACK(OnViewAllocated), s);
   return new SurfaceOutput{s};
+}
+
+gboolean surface_output_probe(FlView* view,
+                              gboolean* supported,
+                              gboolean* hdr) {
+  *supported = FALSE;
+  *hdr = FALSE;
+  GtkWidget* window = gtk_widget_get_toplevel(GTK_WIDGET(view));
+  if (!GDK_IS_WAYLAND_DISPLAY(gtk_widget_get_display(window))) {
+    return TRUE;
+  }
+  GdkWindow* gdk_window = gtk_widget_get_window(window);
+  if (gdk_window == nullptr) {
+    return FALSE;
+  }
+  VideoSurface* s = Connect(view, window, gdk_window);
+  *supported = HasSubsurfaces(s);
+  *hdr = *supported && TakesPq(s);
+  Disconnect(s);
+  return TRUE;
 }
 
 void surface_output_free(SurfaceOutput* self) {

@@ -120,4 +120,11 @@ void video_output_manager_retarget_surface(VideoOutputManager* self,
  */
 gboolean video_output_manager_surface_supported(VideoOutputManager* self);
 
+/**
+ * @brief Whether the surface output can also carry HDR: the compositor takes
+ * PQ/BT.2020 through color-management-v1. Says nothing about whether the
+ * screen the window is on is in HDR mode.
+ */
+gboolean video_output_manager_surface_hdr_supported(VideoOutputManager* self);
+
 #endif
