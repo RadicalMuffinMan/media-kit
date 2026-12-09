@@ -36,7 +36,8 @@ if(MEDIA_KIT_LIBS_AVAILABLE)
   pkg_check_modules(mpv IMPORTED_TARGET mpv)
   pkg_check_modules(epoxy IMPORTED_TARGET epoxy)
   # The surface output (surface_output.cc): a Wayland subsurface with EGL.
-  pkg_check_modules(surface IMPORTED_TARGET wayland-client wayland-egl egl)
+  pkg_check_modules(surface REQUIRED IMPORTED_TARGET wayland-client wayland-egl
+                    egl)
 
   # Bundled from wayland-protocols 1.49: color-management-v1 needs 1.41, newer
   # than many distros ship.
