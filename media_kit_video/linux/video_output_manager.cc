@@ -8,11 +8,20 @@
 
 #include "include/media_kit_video/video_output_manager.h"
 
+#include "include/media_kit_video/surface_switch.h"
+
 struct _VideoOutputManager {
   GObject parent_instance;
   GHashTable* video_outputs;
   FlTextureRegistrar* texture_registrar;
   FlView* view;
+  GHashTable* switches; /* handle -> SurfaceSwitch*, once a surface is asked */
+  SurfaceOutputListener surface_listener;
+  gpointer surface_listener_context;
+  // What the compositor offers, asked once it can answer.
+  gboolean probed;
+  gboolean surface_supported;
+  gboolean surface_hdr;
 };
 
 G_DEFINE_TYPE(VideoOutputManager, video_output_manager, G_TYPE_OBJECT)
@@ -20,11 +29,15 @@ G_DEFINE_TYPE(VideoOutputManager, video_output_manager, G_TYPE_OBJECT)
 static void video_output_manager_init(VideoOutputManager* self) {
   self->video_outputs = g_hash_table_new_full(g_direct_hash, g_direct_equal,
                                               nullptr, g_object_unref);
+  self->switches = g_hash_table_new(g_direct_hash, g_direct_equal);
+  self->surface_listener = NULL;
+  self->surface_listener_context = NULL;
 }
 
 static void video_output_manager_dispose(GObject* object) {
   VideoOutputManager* self = VIDEO_OUTPUT_MANAGER(object);
   g_hash_table_unref(self->video_outputs);
+  g_hash_table_unref(self->switches);
   G_OBJECT_CLASS(video_output_manager_parent_class)->dispose(object);
 }
 
@@ -69,7 +82,132 @@ void video_output_manager_set_size(VideoOutputManager* self,
 }
 
 void video_output_manager_dispose(VideoOutputManager* self, gint64 handle) {
+  SurfaceSwitch* surface = (SurfaceSwitch*)g_hash_table_lookup(
+      self->switches, GINT_TO_POINTER(handle));
+  if (surface != NULL) {
+    // The texture's render thread may draw into the surface: it stops first,
+    // now, as a main loop callback holding a reference would put it off.
+    GObject* video_output = (GObject*)g_hash_table_lookup(
+        self->video_outputs, GINT_TO_POINTER(handle));
+    if (video_output != NULL) {
+      g_object_run_dispose(video_output);
+    }
+    g_hash_table_remove(self->switches, GINT_TO_POINTER(handle));
+    surface_switch_free(surface);
+  }
   if (g_hash_table_contains(self->video_outputs, GINT_TO_POINTER(handle))) {
     g_hash_table_remove(self->video_outputs, GINT_TO_POINTER(handle));
   }
+}
+
+// --- Surface output ---------------------------------------------------------------
+
+// SurfaceSwitchHost: the texture side of a core, as the switch needs it.
+
+static VideoOutput* video_output_manager_texture(gint64 handle, gpointer data) {
+  VideoOutputManager* self = VIDEO_OUTPUT_MANAGER(data);
+  return (VideoOutput*)g_hash_table_lookup(self->video_outputs,
+                                           GINT_TO_POINTER(handle));
+}
+
+static void video_output_manager_surface_changed(gint64 handle,
+                                                 gboolean hdr,
+                                                 guint32 peak,
+                                                 gpointer data) {
+  VideoOutputManager* self = VIDEO_OUTPUT_MANAGER(data);
+  if (self->surface_listener != NULL) {
+    self->surface_listener(handle, hdr, peak, self->surface_listener_context);
+  }
+}
+
+// The core's switch, made on first use. NULL for a core with no output.
+static SurfaceSwitch* video_output_manager_switch(VideoOutputManager* self,
+                                                  gint64 handle) {
+  if (!g_hash_table_contains(self->video_outputs, GINT_TO_POINTER(handle))) {
+    return NULL;
+  }
+  SurfaceSwitch* surface = (SurfaceSwitch*)g_hash_table_lookup(
+      self->switches, GINT_TO_POINTER(handle));
+  if (surface == NULL) {
+    SurfaceSwitchHost host = {
+        video_output_manager_texture,
+        video_output_manager_surface_changed,
+        self,
+    };
+    surface = surface_switch_new(self->view, handle, host);
+    g_hash_table_insert(self->switches, GINT_TO_POINTER(handle), surface);
+  }
+  return surface;
+}
+
+void video_output_manager_set_surface_listener(VideoOutputManager* self,
+                                               SurfaceOutputListener listener,
+                                               gpointer context) {
+  self->surface_listener = listener;
+  self->surface_listener_context = context;
+}
+
+void video_output_manager_set_surface_output(VideoOutputManager* self,
+                                             gint64 handle,
+                                             gboolean on,
+                                             SurfaceOutputResultCallback result,
+                                             gpointer context) {
+  SurfaceSwitch* surface = video_output_manager_switch(self, handle);
+  if (surface == NULL) {
+    result(FALSE, context);
+    return;
+  }
+  surface_switch_set(surface, on, result, context);
+}
+
+void video_output_manager_set_surface_geometry(VideoOutputManager* self,
+                                               gint64 handle,
+                                               gint x,
+                                               gint y,
+                                               gint width,
+                                               gint height) {
+  SurfaceSwitch* surface = video_output_manager_switch(self, handle);
+  if (surface != NULL) {
+    surface_switch_set_geometry(surface, x, y, width, height);
+  }
+}
+
+void video_output_manager_set_surface_visible(VideoOutputManager* self,
+                                              gint64 handle,
+                                              gboolean visible) {
+  SurfaceSwitch* surface = video_output_manager_switch(self, handle);
+  if (surface != NULL) {
+    surface_switch_set_visible(surface, visible);
+  }
+}
+
+void video_output_manager_retarget_surface(VideoOutputManager* self,
+                                           gint64 handle) {
+  SurfaceSwitch* surface = video_output_manager_switch(self, handle);
+  if (surface != NULL) {
+    surface_switch_retarget(surface);
+  }
+}
+
+// The compositor's globals and the EGL driver don't change while the app runs.
+static void video_output_manager_probe(VideoOutputManager* self) {
+  if (self->probed) {
+    return;
+  }
+  self->probed = surface_output_probe(self->view, &self->surface_supported,
+                                      &self->surface_hdr);
+  if (self->surface_supported && !video_output_surface_supported()) {
+    self->surface_supported = FALSE;
+    self->surface_hdr = FALSE;
+  }
+}
+
+gboolean video_output_manager_surface_supported(VideoOutputManager* self) {
+  video_output_manager_probe(self);
+  return self->surface_supported;
+}
+
+gboolean video_output_manager_surface_hdr_supported(VideoOutputManager* self) {
+  video_output_manager_probe(self);
+  return self->surface_hdr;
 }
