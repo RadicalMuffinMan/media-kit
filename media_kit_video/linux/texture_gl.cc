@@ -390,9 +390,12 @@ static void texture_gl_surface_render(TextureGL* self,
   int flip_y = 1;
   // Nothing paces the surface but mpv, unlike the texture.
   int block_for_target_time = 1;
+  // Dithers to the surface's depth unless the app set dither-depth.
+  int depth = surface_output_depth(self->surface_bound);
   mpv_render_param params[] = {
       {MPV_RENDER_PARAM_OPENGL_FBO, &fbo},
       {MPV_RENDER_PARAM_FLIP_Y, &flip_y},
+      {MPV_RENDER_PARAM_DEPTH, &depth},
       {MPV_RENDER_PARAM_BLOCK_FOR_TARGET_TIME, &block_for_target_time},
       {MPV_RENDER_PARAM_INVALID, NULL},
   };

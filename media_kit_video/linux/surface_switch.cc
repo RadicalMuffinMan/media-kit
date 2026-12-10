@@ -10,7 +10,7 @@
 
 // What mpv's options the surface changes, so leaving it puts them back.
 static const gchar* const kSurfaceKeys[] = {"target-trc", "target-prim",
-                                            "target-peak", "dither-depth"};
+                                            "target-peak"};
 #define SURFACE_KEY_COUNT G_N_ELEMENTS(kSurfaceKeys)
 
 struct _SurfaceSwitch {

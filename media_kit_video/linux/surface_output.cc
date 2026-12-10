@@ -163,6 +163,7 @@ struct VideoSurface {
   wl_egl_window* target_window = nullptr;
   int target_width = 1;
   int target_height = 1;
+  int target_depth = 8;
   int dest_width = 0;
   int dest_height = 0;
   int dest_scale = 0;
@@ -705,7 +706,7 @@ bool BindTarget(VideoSurface* s, EGLDisplay display, EGLContext context) {
   g_message("media_kit: SurfaceOutput: bound to the shared context, %d-bit, "
             "buffer %dx%d",
             depth, s->target_width, s->target_height);
-  if (depth > 8) SetOwn(s, "dither-depth", std::to_string(depth));
+  s->target_depth = depth;
   s->dest_width = s->dest_height = s->dest_scale = 0;
   s->target_mapped = false;
   s->target_dirty = true;
@@ -985,6 +986,10 @@ gboolean surface_output_prepare(SurfaceOutput* self,
                                 gint* width,
                                 gint* height) {
   return PrepareTarget(self->surface, new_frame, width, height);
+}
+
+gint surface_output_depth(SurfaceOutput* self) {
+  return self->surface->target_depth;
 }
 
 gboolean surface_output_swap(SurfaceOutput* self) {

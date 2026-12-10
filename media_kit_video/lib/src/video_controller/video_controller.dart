@@ -217,9 +217,9 @@ class VideoController {
 
   /// Linux only: sets mpv's `target-*` options for the surface again, after
   /// the app (a user mpv.conf) overwrote them. Call it after setting
-  /// `target-trc`, `target-prim`, `target-peak` or `dither-depth` while the
-  /// surface output is on: the values set then are what the texture gets
-  /// back when it goes off.
+  /// `target-trc`, `target-prim` or `target-peak` while the surface output
+  /// is on: the values set then are what the texture gets back when it goes
+  /// off.
   Future<void> retargetSurface() async {
     final instance = await platform.future;
     if (instance is! NativeVideoController) return;

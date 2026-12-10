@@ -57,9 +57,8 @@ void surface_output_set_wake(SurfaceOutput* self,
 // surface, which has to happen before the core is destroyed.
 void surface_output_set_mpv(SurfaceOutput* self, mpv_handle* core);
 
-// mpv's options as they were before the surface changes them (target-*,
-// dither-depth), put back by |surface_output_restore_options|. NULL values
-// mean "auto".
+// mpv's options as they were before the surface changes them (target-*),
+// put back by |surface_output_restore_options|. NULL values mean "auto".
 void surface_output_set_restore(SurfaceOutput* self,
                                 const gchar* const* keys,
                                 const gchar* const* values,
@@ -94,6 +93,9 @@ gboolean surface_output_prepare(SurfaceOutput* self,
                                 gboolean new_frame,
                                 gint* width,
                                 gint* height);
+
+// Bits per channel of the bound target, for mpv to dither to.
+gint surface_output_depth(SurfaceOutput* self);
 
 // After drawing.
 gboolean surface_output_swap(SurfaceOutput* self);
