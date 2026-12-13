@@ -11,6 +11,7 @@
 
 #include <flutter_linux/flutter_linux.h>
 
+#include "surface_output.h"
 #include "video_output.h"
 
 #define TEXTURE_GL_TYPE (texture_gl_get_type())
@@ -56,6 +57,15 @@ void texture_gl_request_redraw(TextureGL* self);
  * freeing the mpv render context.
  */
 void texture_gl_stop(TextureGL* self);
+
+// Has the render thread draw into |surface| instead of the texture, or back
+// into the texture with NULL. mpv keeps its one render context throughout, so
+// only where the next frame goes changes. Needs mpv's EGL context made without
+// a config; see |video_output_supports_shared_surface|.
+void texture_gl_set_surface(TextureGL* self,
+                            SurfaceOutput* surface,
+                            SurfaceOutputResultCallback done,
+                            gpointer data);
 
 /**
  * @brief Populates texture with video frame.

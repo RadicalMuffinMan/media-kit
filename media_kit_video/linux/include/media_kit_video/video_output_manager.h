@@ -72,4 +72,60 @@ void video_output_manager_set_size(VideoOutputManager* self,
  */
 void video_output_manager_dispose(VideoOutputManager* self, gint64 handle);
 
+// Told when a surface output settles on HDR (at |peak| nits) or SDR.
+typedef void (*SurfaceOutputListener)(gint64 handle,
+                                      gboolean hdr,
+                                      guint32 peak,
+                                      gpointer context);
+
+void video_output_manager_set_surface_listener(VideoOutputManager* self,
+                                               SurfaceOutputListener listener,
+                                               gpointer context);
+
+/**
+ * @brief Moves the output for |handle| between Flutter's texture and a Wayland
+ * subsurface below the view, which can carry HDR. |result| is FALSE when the
+ * surface could not be set up; the texture then stays.
+ */
+void video_output_manager_set_surface_output(VideoOutputManager* self,
+                                             gint64 handle,
+                                             gboolean on,
+                                             SurfaceOutputResultCallback result,
+                                             gpointer context);
+
+/**
+ * @brief Where the surface goes, in physical pixels relative to the view.
+ */
+void video_output_manager_set_surface_geometry(VideoOutputManager* self,
+                                               gint64 handle,
+                                               gint x,
+                                               gint y,
+                                               gint width,
+                                               gint height);
+
+void video_output_manager_set_surface_visible(VideoOutputManager* self,
+                                              gint64 handle,
+                                              gboolean visible);
+
+/**
+ * @brief Has the surface set mpv's target-* options again, after something
+ * (a user mpv.conf) overwrote them.
+ */
+void video_output_manager_retarget_surface(VideoOutputManager* self,
+                                           gint64 handle);
+
+/**
+ * @brief Whether a surface output can be set up at all: Wayland, with
+ * subsurfaces, and an EGL driver that makes contexts without a config
+ * (EGL_KHR_no_config_context).
+ */
+gboolean video_output_manager_surface_supported(VideoOutputManager* self);
+
+/**
+ * @brief Whether the surface output can also carry HDR: the compositor takes
+ * PQ/BT.2020 through color-management-v1. Says nothing about whether the
+ * screen the window is on is in HDR mode.
+ */
+gboolean video_output_manager_surface_hdr_supported(VideoOutputManager* self);
+
 #endif

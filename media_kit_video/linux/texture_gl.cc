@@ -91,7 +91,46 @@ struct _TextureGL {
   gint recreate_after_idle; /* Set from mpv's update callback. */
   gboolean has_fence_sync;  /* EGL_KHR_fence_sync */
   gboolean has_wait_sync;   /* EGL_KHR_wait_sync */
+  /* Where the main thread wants frames, NULL for the texture. Under |lock|. */
+  SurfaceOutput* surface_requested;
+  SurfaceOutputResultCallback surface_done;
+  gpointer surface_done_data;
+  /* The surface output, render thread only. */
+  SurfaceOutput* surface_bound;
+  SurfaceOutputResultCallback first_frame_done; /* Answered with its frame. */
+  gpointer first_frame_data;
+  SurfaceOutput* leaving; /* Unbound a while after the texture has a frame. */
+  SurfaceOutputResultCallback leaving_done;
+  gpointer leaving_data;
+  gint64 leaving_unmap_at; /* 0 until the texture has a frame. */
+  gboolean reports_swaps;  /* mpv has had a swap reported. */
 };
+
+typedef struct {
+  SurfaceOutputResultCallback done;
+  gpointer data;
+  gboolean ok;
+} TextureGLSurfaceNotice;
+
+static gboolean texture_gl_deliver_surface_notice(gpointer data) {
+  TextureGLSurfaceNotice* notice = (TextureGLSurfaceNotice*)data;
+  notice->done(notice->ok, notice->data);
+  g_free(notice);
+  return G_SOURCE_REMOVE;
+}
+
+static void texture_gl_post_surface_notice(SurfaceOutputResultCallback done,
+                                           gpointer data,
+                                           gboolean ok) {
+  if (done == NULL) {
+    return;
+  }
+  TextureGLSurfaceNotice* notice = g_new0(TextureGLSurfaceNotice, 1);
+  notice->done = done;
+  notice->data = data;
+  notice->ok = ok;
+  g_idle_add(texture_gl_deliver_surface_notice, notice);
+}
 
 G_DEFINE_TYPE(TextureGL, texture_gl, fl_texture_gl_get_type())
 
@@ -125,6 +164,17 @@ static void texture_gl_init(TextureGL* self) {
   self->recreate_after_idle = 0;
   self->has_fence_sync = FALSE;
   self->has_wait_sync = FALSE;
+  self->surface_requested = NULL;
+  self->surface_done = NULL;
+  self->surface_done_data = NULL;
+  self->surface_bound = NULL;
+  self->first_frame_done = NULL;
+  self->first_frame_data = NULL;
+  self->leaving = NULL;
+  self->leaving_done = NULL;
+  self->leaving_data = NULL;
+  self->leaving_unmap_at = 0;
+  self->reports_swaps = FALSE;
 }
 
 void texture_gl_recreate_after_idle(TextureGL* self) {
@@ -227,6 +277,201 @@ static void texture_gl_create_slot_gl(TextureGL* self,
   slot->needs_rebuild = FALSE;
 }
 
+// --- Surface output, on the render thread ------------------------------------
+// mpv's context was made without a config, so it can draw into a surface
+// output as well as the texture: the same render context, another
+// framebuffer. The surface is switched to make-before-break both ways.
+
+// When the render thread has to wake with no frame coming, 0 for never: a
+// bound surface takes the compositor's events (an output switching HDR on or
+// off while paused), and one being left goes when its time is up.
+static gint64 texture_gl_surface_wake_time(TextureGL* self) {
+  if (self->leaving_unmap_at != 0) {
+    return self->leaving_unmap_at;
+  }
+  if (self->surface_bound != NULL) {
+    return g_get_monotonic_time() + 500 * G_TIME_SPAN_MILLISECOND;
+  }
+  return 0;
+}
+
+// Takes the surface being left off the screen and answers its switch.
+static void texture_gl_surface_finish_leaving(TextureGL* self,
+                                              EGLContext context) {
+  if (self->leaving == NULL) {
+    return;
+  }
+  surface_output_unbind(self->leaving, context);
+  self->leaving = NULL;
+  self->leaving_unmap_at = 0;
+  texture_gl_post_surface_notice(self->leaving_done, self->leaving_data, TRUE);
+  self->leaving_done = NULL;
+}
+
+static void texture_gl_surface_answer_first_frame(TextureGL* self) {
+  texture_gl_post_surface_notice(self->first_frame_done,
+                                 self->first_frame_data, TRUE);
+  self->first_frame_done = NULL;
+}
+
+// Moves frames to |requested|, or back to the texture with NULL.
+static void texture_gl_surface_switch(TextureGL* self,
+                                      SurfaceOutput* requested,
+                                      SurfaceOutputResultCallback done,
+                                      gpointer done_data,
+                                      EGLDisplay display,
+                                      EGLContext context) {
+  if (requested == NULL) {
+    // A switch to the surface still waiting for its frame was cancelled.
+    texture_gl_post_surface_notice(self->first_frame_done,
+                                   self->first_frame_data, FALSE);
+    self->first_frame_done = NULL;
+    // Back to the texture: it gets a frame first, and the surface stays up
+    // under it for a while, so nothing blank shows in between. mpv's options
+    // go back before that frame; they are set asynchronously, so a frame or
+    // two can still come out for the surface's HDR target.
+    self->leaving = self->surface_bound;
+    self->leaving_done = done;
+    self->leaving_data = done_data;
+    self->leaving_unmap_at = 0;
+    self->surface_bound = NULL;
+    surface_output_restore_options(self->leaving);
+    return;
+  }
+  if (self->surface_bound != NULL) {
+    surface_output_unbind(self->surface_bound, context);
+    self->surface_bound = NULL;
+  }
+  if (surface_output_bind(requested, display, context)) {
+    // Answered once a frame is on the surface, so the texture can be let go
+    // of without a blank in between.
+    self->surface_bound = requested;
+    self->first_frame_done = done;
+    self->first_frame_data = done_data;
+  } else {
+    eglMakeCurrent(display, EGL_NO_SURFACE, EGL_NO_SURFACE, context);
+    // Dropped, or the next wakeup would bind it again, after the main thread
+    // has freed it on the answer below. A newer request stays.
+    g_mutex_lock(&self->lock);
+    if (self->surface_requested == requested) {
+      self->surface_requested = NULL;
+    }
+    g_mutex_unlock(&self->lock);
+    texture_gl_post_surface_notice(done, done_data, FALSE);
+  }
+}
+
+// Draws the frame mpv has into the bound surface.
+static void texture_gl_surface_render(TextureGL* self,
+                                      mpv_render_context* render_context,
+                                      gboolean switched) {
+  const uint64_t flags = mpv_render_context_update(render_context);
+  const gboolean new_frame = (flags & MPV_RENDER_UPDATE_FRAME) != 0;
+  gint width = 0;
+  gint height = 0;
+  if (!surface_output_prepare(self->surface_bound, new_frame || switched,
+                              &width, &height)) {
+    if (new_frame) {
+      // Hidden: taken without drawing, or mpv holds it and stalls.
+      int skip = 1;
+      mpv_render_param skip_params[] = {
+          {MPV_RENDER_PARAM_SKIP_RENDERING, &skip},
+          {MPV_RENDER_PARAM_INVALID, NULL},
+      };
+      mpv_render_context_render(render_context, skip_params);
+      mpv_render_context_report_swap(render_context);
+      self->reports_swaps = TRUE;
+    }
+    // Hidden or unsized: no frame to wait for.
+    texture_gl_surface_answer_first_frame(self);
+    return;
+  }
+  mpv_opengl_fbo fbo{0, width, height, 0};
+  int flip_y = 1;
+  // Nothing paces the surface but mpv, unlike the texture.
+  int block_for_target_time = 1;
+  // Dithers to the surface's depth unless the app set dither-depth.
+  int depth = surface_output_depth(self->surface_bound);
+  mpv_render_param params[] = {
+      {MPV_RENDER_PARAM_OPENGL_FBO, &fbo},
+      {MPV_RENDER_PARAM_FLIP_Y, &flip_y},
+      {MPV_RENDER_PARAM_DEPTH, &depth},
+      {MPV_RENDER_PARAM_BLOCK_FOR_TARGET_TIME, &block_for_target_time},
+      {MPV_RENDER_PARAM_INVALID, NULL},
+  };
+  mpv_render_context_render(render_context, params);
+  if (surface_output_swap(self->surface_bound)) {
+    mpv_render_context_report_swap(render_context);
+    self->reports_swaps = TRUE;
+  }
+  texture_gl_surface_answer_first_frame(self);
+}
+
+// Each wakeup, before the texture: TRUE when the frame went to the surface.
+static gboolean texture_gl_surface_step(TextureGL* self,
+                                        EGLDisplay display,
+                                        EGLContext context,
+                                        mpv_render_context* render_context) {
+  if (self->leaving != NULL && self->leaving_unmap_at != 0 &&
+      g_get_monotonic_time() >= self->leaving_unmap_at) {
+    texture_gl_surface_finish_leaving(self, context);
+  }
+
+  g_mutex_lock(&self->lock);
+  SurfaceOutput* requested = self->surface_requested;
+  const gboolean switching = requested != self->surface_bound;
+  SurfaceOutputResultCallback done = self->surface_done;
+  gpointer done_data = self->surface_done_data;
+  self->surface_done = NULL;
+  self->surface_done_data = NULL;
+  g_mutex_unlock(&self->lock);
+
+  if (switching) {
+    texture_gl_surface_switch(self, requested, done, done_data, display,
+                              context);
+  } else {
+    // Already where it was asked to be: a switch cancelled before this
+    // thread picked it up.
+    texture_gl_post_surface_notice(done, done_data, TRUE);
+  }
+  if (self->surface_bound == NULL) {
+    return FALSE;
+  }
+  texture_gl_surface_render(self, render_context, switching);
+  return TRUE;
+}
+
+// After a texture frame is rendered. Once the surface has reported swaps, mpv
+// times frames by them, and without them it hands the texture only a few
+// frames a second: the texture's frames are reported too from then on.
+static void texture_gl_surface_texture_rendered(
+    TextureGL* self,
+    mpv_render_context* render_context) {
+  if (self->reports_swaps) {
+    mpv_render_context_report_swap(render_context);
+  }
+}
+
+// After a texture frame is offered to Flutter. Once Flutter shows the texture
+// the surface below is covered, so the one being left can stay well past the
+// few frames Flutter, GTK and the compositor take to put the texture up.
+static void texture_gl_surface_texture_offered(TextureGL* self) {
+  if (self->leaving != NULL && self->leaving_unmap_at == 0) {
+    self->leaving_unmap_at =
+        g_get_monotonic_time() + 300 * G_TIME_SPAN_MILLISECOND;
+  }
+}
+
+// As the render thread stops: lets go of any surface and answers its switch.
+static void texture_gl_surface_stop(TextureGL* self, EGLContext context) {
+  texture_gl_surface_finish_leaving(self, context);
+  texture_gl_surface_answer_first_frame(self);
+  if (self->surface_bound != NULL) {
+    surface_output_unbind(self->surface_bound, context);
+    self->surface_bound = NULL;
+  }
+}
+
 static gpointer texture_gl_render_thread(gpointer data) {
   TextureGL* self = TEXTURE_GL(data);
   VideoOutput* video_output = self->video_output;
@@ -247,17 +492,34 @@ static gpointer texture_gl_render_thread(gpointer data) {
 
   gint32 reported_width = 0;
   gint32 reported_height = 0;
+  // Only an output whose app asked for the surface output draws into one;
+  // every other one runs the loop as before.
+  const gboolean surface_capable =
+      video_output_supports_shared_surface(video_output);
 
   while (TRUE) {
     g_mutex_lock(&self->lock);
     while (!self->render_requested && !self->quit) {
-      g_cond_wait(&self->cond, &self->lock);
+      const gint64 surface_wake = texture_gl_surface_wake_time(self);
+      if (surface_wake == 0) {
+        g_cond_wait(&self->cond, &self->lock);
+      } else if (!g_cond_wait_until(&self->cond, &self->lock, surface_wake)) {
+        break;
+      }
     }
     if (self->quit) {
       g_mutex_unlock(&self->lock);
       break;
     }
     self->render_requested = FALSE;
+
+    if (surface_capable) {
+      g_mutex_unlock(&self->lock);
+      if (texture_gl_surface_step(self, display, context, render_context)) {
+        continue;
+      }
+      g_mutex_lock(&self->lock);
+    }
     // Three slots, so one is always neither shown nor waiting to be shown.
     // Going round them in turn leaves the one Flutter just let go of alone for
     // a frame, which is all the ordering X11 gets.
@@ -286,6 +548,7 @@ static gpointer texture_gl_render_thread(gpointer data) {
       // mpv's core can only be asked on the main thread. Whatever mpv queued
       // waits for the next update, which the size lookup triggers.
       video_output_request_render_size(video_output);
+      texture_gl_surface_finish_leaving(self, context);
       continue;
     }
 
@@ -315,6 +578,7 @@ static gpointer texture_gl_render_thread(gpointer data) {
     };
     mpv_render_context_render(render_context, params);
     glBindFramebuffer(GL_FRAMEBUFFER, 0);
+    texture_gl_surface_texture_rendered(self, render_context);
 
     EGLSyncKHR ready_fence = texture_gl_create_fence(self);
     if (ready_fence == EGL_NO_SYNC_KHR) {
@@ -344,7 +608,10 @@ static gpointer texture_gl_render_thread(gpointer data) {
       video_output_post_texture_update(video_output);
     }
     video_output_post_frame_available(video_output);
+    texture_gl_surface_texture_offered(self);
   }
+
+  texture_gl_surface_stop(self, context);
 
   // Populate can still run until the texture is unregistered. Nothing is left
   // for it to pick up, and the fences are taken out of its reach first.
@@ -410,6 +677,34 @@ void texture_gl_stop(TextureGL* self) {
   g_mutex_unlock(&self->lock);
   g_thread_join(self->thread);
   self->thread = NULL;
+}
+
+static void texture_gl_wake(gpointer data) {
+  TextureGL* self = (TextureGL*)data;
+  g_mutex_lock(&self->lock);
+  self->render_requested = TRUE;
+  g_cond_signal(&self->cond);
+  g_mutex_unlock(&self->lock);
+}
+
+void texture_gl_set_surface(TextureGL* self,
+                            SurfaceOutput* surface,
+                            SurfaceOutputResultCallback done,
+                            gpointer data) {
+  if (surface != NULL) {
+    surface_output_set_wake(surface, texture_gl_wake, self);
+  }
+  g_mutex_lock(&self->lock);
+  // A switch still waiting is overtaken; its caller hears it failed.
+  SurfaceOutputResultCallback overtaken = self->surface_done;
+  gpointer overtaken_data = self->surface_done_data;
+  self->surface_requested = surface;
+  self->surface_done = done;
+  self->surface_done_data = data;
+  self->render_requested = TRUE;
+  g_cond_signal(&self->cond);
+  g_mutex_unlock(&self->lock);
+  texture_gl_post_surface_notice(overtaken, overtaken_data, FALSE);
 }
 
 static void texture_gl_dispose(GObject* object) {

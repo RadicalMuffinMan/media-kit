@@ -189,6 +189,7 @@ class NativeVideoController extends PlatformVideoController {
           'height': configuration.height.toString(),
           'enableHardwareAcceleration':
               configuration.enableHardwareAcceleration,
+          'surfaceOutput': configuration.surfaceOutput,
         },
       },
     );
@@ -241,9 +242,109 @@ class NativeVideoController extends PlatformVideoController {
     }
   }
 
+  /// Linux only: whether a surface output can be set up, i.e. the app runs
+  /// on Wayland, the compositor has subsurfaces and the EGL driver makes
+  /// contexts without a config.
+  static Future<bool> surfaceOutputSupported() async {
+    if (!Platform.isLinux) return false;
+    return await _channel.invokeMethod<bool>(
+          'VideoOutputManager.SurfaceSupported',
+        ) ??
+        false;
+  }
+
+  /// Linux only: whether the surface output can also carry HDR, i.e. the
+  /// compositor takes PQ/BT.2020. Not whether the screen the window is on is
+  /// in HDR mode: [surfaceHdr] says that once the surface output is on.
+  static Future<bool> surfaceOutputHdrSupported() async {
+    if (!Platform.isLinux) return false;
+    return await _channel.invokeMethod<bool>(
+          'VideoOutputManager.SurfaceHdrSupported',
+        ) ??
+        false;
+  }
+
+  /// Linux only: whether the surface output carries HDR, as it settled
+  /// against the compositor. Null while the texture is in use.
+  final ValueNotifier<bool?> surfaceHdr = ValueNotifier<bool?>(null);
+
+  /// Linux only: moves the video between Flutter's texture and a Wayland
+  /// subsurface below the view, which can carry HDR. The view has to be see
+  /// through where the video goes, and there is no texture while it's on.
+  /// Needs [VideoControllerConfiguration.surfaceOutput]. Answers once the
+  /// target has a frame, or at once while the surface is hidden or has no
+  /// geometry yet. Returns false when the surface could not be set up; the
+  /// texture stays.
+  Future<bool> setSurfaceOutput(bool enabled) async {
+    if (!Platform.isLinux) return false;
+    final handle = await player.handle;
+    final ok = await _channel.invokeMethod<bool>(
+          'VideoOutputManager.SetSurfaceOutput',
+          {
+            'handle': handle.toString(),
+            'enabled': enabled,
+          },
+        ) ??
+        false;
+    if (!enabled && !_disposed) surfaceHdr.value = null;
+    return ok;
+  }
+
+  /// Linux only: where the surface output goes, in physical pixels relative
+  /// to the Flutter view. Nothing is shown on the surface until it is set.
+  Future<void> setSurfaceGeometry(Rect rect) async {
+    if (!Platform.isLinux) return;
+    final handle = await player.handle;
+    await _channel.invokeMethod(
+      'VideoOutputManager.SetSurfaceGeometry',
+      {
+        'handle': handle.toString(),
+        'x': rect.left.round(),
+        'y': rect.top.round(),
+        'width': rect.width.round(),
+        'height': rect.height.round(),
+      },
+    );
+  }
+
+  /// Linux only: shows or hides the surface output, which keeps playing.
+  Future<void> setSurfaceVisible(bool visible) async {
+    if (!Platform.isLinux) return;
+    final handle = await player.handle;
+    await _channel.invokeMethod(
+      'VideoOutputManager.SetSurfaceVisible',
+      {
+        'handle': handle.toString(),
+        'visible': visible,
+      },
+    );
+  }
+
+  /// Linux only: sets mpv's `target-*` options for the surface again, after
+  /// the app (a user mpv.conf) overwrote them. Call it after setting
+  /// `target-trc`, `target-prim` or `target-peak` while the surface output
+  /// is on: the values set then are what the texture gets back when it goes
+  /// off.
+  Future<void> retargetSurface() async {
+    if (!Platform.isLinux) return;
+    final handle = await player.handle;
+    await _channel.invokeMethod(
+      'VideoOutputManager.RetargetSurface',
+      {
+        'handle': handle.toString(),
+      },
+    );
+  }
+
+  /// Set as disposal starts: [surfaceHdr] can still be written by a switch or
+  /// an event that was already under way.
+  bool _disposed = false;
+
   /// Disposes the instance. Releases allocated resources back to the system.
   Future<void> _dispose() async {
+    _disposed = true;
     super.dispose();
+    surfaceHdr.dispose();
     await videoParamsSubscription?.cancel();
     final handle = await player.handle;
     _controllers.remove(handle);
@@ -288,6 +389,16 @@ class NativeVideoController extends PlatformVideoController {
                       if (!(completer?.isCompleted ?? true)) {
                         completer?.complete();
                       }
+                    }
+                    break;
+                  }
+                case 'VideoOutput.SurfaceOutput':
+                  {
+                    final int handle = call.arguments['handle'];
+                    final controller = _controllers[handle];
+                    if (controller != null && !controller._disposed) {
+                      controller.surfaceHdr.value =
+                          call.arguments['hdr'] == true;
                     }
                     break;
                   }
